@@ -2,3 +2,4 @@
 .idea
 /charts/*/charts/
 values-*-private.yaml
+/traffic-work/

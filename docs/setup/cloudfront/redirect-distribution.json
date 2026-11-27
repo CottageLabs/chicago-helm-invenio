@@ -1,0 +1,30 @@
+{
+  "CallerReference": "chicago-invenio-cottagelabs-redirect",
+  "Comment": "uchicago.cottagelabs.com: redirect to knowledge.uchicago.edu (CloudFront Function; origin never contacted)",
+  "Enabled": true,
+  "Aliases": { "Quantity": 0 },
+  "PriceClass": "PriceClass_100",
+  "HttpVersion": "http2and3",
+  "IsIPV6Enabled": true,
+  "ViewerCertificate": {
+    "ACMCertificateArn": "${CERT_ARN}",
+    "SSLSupportMethod": "sni-only",
+    "MinimumProtocolVersion": "TLSv1.2_2021"
+  },
+  "Origins": { "Quantity": 1, "Items": [ {
+    "Id": "chicago-invenio-alb",
+    "DomainName": "k8s-invenio-invenio-045be042be-95786982.us-east-2.elb.amazonaws.com",
+    "CustomOriginConfig": { "HTTPPort": 80, "HTTPSPort": 443, "OriginProtocolPolicy": "https-only",
+      "OriginSslProtocols": { "Quantity": 1, "Items": ["TLSv1.2"] } }
+  } ] },
+  "DefaultCacheBehavior": {
+    "TargetOriginId": "chicago-invenio-alb",
+    "ViewerProtocolPolicy": "allow-all",
+    "CachePolicyId": "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+    "AllowedMethods": { "Quantity": 7, "Items": ["GET","HEAD","OPTIONS","PUT","POST","PATCH","DELETE"],
+      "CachedMethods": { "Quantity": 2, "Items": ["GET","HEAD"] } },
+    "Compress": false,
+    "FunctionAssociations": { "Quantity": 1, "Items": [
+      { "EventType": "viewer-request", "FunctionARN": "${FUNCTION_ARN}" } ] }
+  }
+}

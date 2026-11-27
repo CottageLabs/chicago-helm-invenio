@@ -10,6 +10,7 @@ for reference; not maintained against the live deployment.
 
 - [uchicago-deployment-comparison.md](investigation/uchicago-deployment-comparison.md) — cost and architecture comparison of hosting options
 - [ha-justification.md](investigation/ha-justification.md) — multi-AZ vs single-AZ
+- [bot-traffic-2026-11.md](investigation/bot-traffic-2026-11.md) — bot and AI traffic analysis, November 2026 (scripts in [scripts/traffic-analysis](../scripts/traffic-analysis/README.md))
 - [aws-cost-estimate.md](investigation/aws-cost-estimate.md), [azure-cost-estimate.md](investigation/azure-cost-estimate.md), [digitalocean-cost-estimate.md](investigation/digitalocean-cost-estimate.md)
 
 ## [setup/](setup/)

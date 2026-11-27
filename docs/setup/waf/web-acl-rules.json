@@ -1,0 +1,51 @@
+[
+  {
+    "Name": "rate-limit-per-ip",
+    "Priority": 0,
+    "Statement": {
+      "RateBasedStatement": {
+        "Limit": 1000,
+        "EvaluationWindowSec": 300,
+        "AggregateKeyType": "IP",
+        "ScopeDownStatement": {
+          "NotStatement": {
+            "Statement": { "IPSetReferenceStatement": { "ARN": "${CAMPUS_IP_SET_ARN}" } }
+          }
+        }
+      }
+    },
+    "Action": { "Count": {} },
+    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "rate-limit-per-ip" }
+  },
+  {
+    "Name": "impossible-search-params",
+    "Priority": 1,
+    "Statement": {
+      "RegexMatchStatement": {
+        "RegexString": "(^|&)(p|page)=[0-9]{5,}(&|$)|(^|&)(s|size)=[0-9]{4,}(&|$)",
+        "FieldToMatch": { "QueryString": {} },
+        "TextTransformations": [ { "Priority": 0, "Type": "URL_DECODE" } ]
+      }
+    },
+    "Action": { "Count": {} },
+    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "impossible-search-params" }
+  },
+  {
+    "Name": "aws-ip-reputation",
+    "Priority": 2,
+    "Statement": {
+      "ManagedRuleGroupStatement": { "VendorName": "AWS", "Name": "AWSManagedRulesAmazonIpReputationList" }
+    },
+    "OverrideAction": { "Count": {} },
+    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "aws-ip-reputation" }
+  },
+  {
+    "Name": "aws-anonymous-and-hosting-ips",
+    "Priority": 3,
+    "Statement": {
+      "ManagedRuleGroupStatement": { "VendorName": "AWS", "Name": "AWSManagedRulesAnonymousIpList" }
+    },
+    "OverrideAction": { "Count": {} },
+    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "aws-anonymous-and-hosting-ips" }
+  }
+]

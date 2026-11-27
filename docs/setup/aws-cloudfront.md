@@ -1,5 +1,15 @@
 # CloudFront in front of the ALB
 
+> **Changed 27 November 2026:** the distribution below (`E240LA3XOMZ4VT`) now
+> serves only `knowledge.uchicago.edu`, so that it qualifies for the Pro plan
+> (one root domain). `uchicago.cottagelabs.com` moved to a separate
+> distribution, `EVOIYNKF3SEPB`, which redirects it to `knowledge.uchicago.edu`.
+> DNS didn't change. See
+> [aws-cost-reductions.md](aws-cost-reductions.md#first-one-root-domain-per-distribution).
+> The rest of this page describes the original two-hostname setup. For rollback,
+> put both aliases back on `E240LA3XOMZ4VT` only after removing
+> `uchicago.cottagelabs.com` from `EVOIYNKF3SEPB`.
+
 A CloudFront distribution sits in front of the ALB for both
 `knowledge.uchicago.edu` and `uchicago.cottagelabs.com`, **without caching**.
 Its only purpose is cost: AWS doesn't charge for data transfer from an ALB to
@@ -250,7 +260,7 @@ record below).
 - **Pro flat-rate plan** ($15/month). Decided 25 September 2026: run on
   pay-as-you-go for a week to confirm the setup and the actual CloudFront
   numbers, then move to Pro. See
-  [aws-cost-reductions.md](aws-cost-reductions.md#moving-to-the-pro-plan)
+  [aws-cost-reductions.md](aws-cost-reductions.md#moving-to-the-pro-plan-and-adding-a-waf)
   for the checks and the WAF precautions.
 - **Only accept traffic from CloudFront at the ALB**, using the
   `com.amazonaws.global.cloudfront.origin-facing` managed prefix list in the

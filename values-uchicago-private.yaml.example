@@ -8,6 +8,10 @@ image:
 ingress:
   annotations:
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-2:<aws-account-id>:certificate/<cert-id>
+    # Only requests carrying CloudFront's secret origin header reach the app.
+    # docs/setup/aws-cost-reductions.md#before-blocking-anything-accept-traffic-only-from-cloudfront
+    # alb.ingress.kubernetes.io/conditions.invenio-web: >-
+    #   [{"field":"http-header","httpHeaderConfig":{"httpHeaderName":"X-Origin-Verify","values":["<secret>"]}}]
 
 postgresqlExternal:
   hostname: <rds-endpoint>  # RDS section, step 4

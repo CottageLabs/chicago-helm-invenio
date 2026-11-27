@@ -105,6 +105,11 @@ for what's available beyond the two alarms below.
 
 ### Application Signals is disabled
 
+> **Cost note (November 2026):** the add-on still runs Container Insights in
+> *enhanced observability* mode (~$130/month, untagged). A switch to standard
+> mode with Application Signals fully off is proposed in
+> [aws-cost-reductions.md](aws-cost-reductions.md#cloudwatch).
+
 By default the add-on also enables CloudWatch Application Signals (APM). It
 does this by annotating Deployments so that OpenTelemetry is injected into
 every Python process (an init container plus a `PYTHONPATH` sitecustomize).
