@@ -105,10 +105,13 @@ for what's available beyond the two alarms below.
 
 ### Application Signals is disabled
 
-> **Cost note (November 2026):** the add-on still runs Container Insights in
-> *enhanced observability* mode (~$130/month, untagged). A switch to standard
-> mode with Application Signals fully off is proposed in
-> [aws-cost-reductions.md](aws-cost-reductions.md#cloudwatch).
+> **Cost note (November 2026):** until 27 November the add-on ran Container Insights in
+> *enhanced observability* mode (~$130/month, untagged); it's now off. Standard mode would
+> cost more here (~$285). The proposal in
+> [aws-cost-reductions.md](aws-cost-reductions.md#cloudwatch) is to turn
+> Container Insights metrics and Application Signals off, keep log collection,
+> and replace the two alarms below with an Auto Scaling group alarm and a
+> container-starts metric filter (~$10/month).
 
 By default the add-on also enables CloudWatch Application Signals (APM). It
 does this by annotating Deployments so that OpenTelemetry is injected into
@@ -155,6 +158,25 @@ hook in a custom image), not auto-injection.
 ---
 
 ## Alerting
+
+> **Changed 27 November 2026:** Container Insights metrics are now **off**
+> (cost: ~$135/month in enhanced mode, ~$285 in standard). The add-on keeps only
+> log collection (Fluent Bit). Alarms 2 and 3 below were **deleted** and replaced:
+>
+> | Alarm | Signal | Fires when |
+> |---|---|---|
+> | `chicago-invenio-nodes-in-service` | `AWS/AutoScaling` `GroupInServiceInstances` for the node group's ASG (free group metrics) | Fewer than 3 nodes in service for 5 minutes |
+> | `chicago-invenio-container-starts` | Metric filter on the application logs → `ChicagoInvenio/ContainerStarts` | More than 12 web/worker starts in 15 minutes (crash loop; normal autoscaling peaks at ~6) |
+> | `chicago-invenio-efs-burst-credits-low` | Unchanged (section 4) | |
+> | `chicago-invenio-alb-healthy-targets` | `AWS/ApplicationELB` `HealthyHostCount` (section 5) | Fewer than 4 healthy web pods for 5 minutes |
+> | `chicago-invenio-alb-5xx-rate` | Target + ALB 5xx as % of requests (section 5) | Above 5% in two consecutive 5-minute windows |
+> | `chicago-invenio-alb-latency-p95` | `TargetResponseTime` p95 (section 5) | Above 5 s for 15 minutes |
+>
+> Commands and reasoning: [aws-cost-reductions.md](aws-cost-reductions.md#cloudwatch).
+> A node that's running but NotReady, or web pods stuck Pending, now shows up
+> indirectly through `chicago-invenio-alb-healthy-targets` (healthy web pods
+> below the HPA minimum). Pending pods for other workloads (OpenSearch, workers)
+> aren't covered. The sections below are kept for history and for rollback.
 
 ### 1. SNS topic
 
@@ -277,6 +299,54 @@ AWS_PROFILE=<your-profile> aws cloudwatch put-metric-alarm \
 ```
 
 The threshold is 1 TiB in bytes.
+
+### 5. ALB health alarms
+
+Added 27 November 2026. ALB metrics are free; each alarm costs ~$0.10/month
+(the 5xx alarm uses three metrics, ~$0.30). Thresholds come from 14 days of
+data (13–27 Nov 2026):
+
+| Signal | Baseline | Alarm |
+|---|---|---|
+| Healthy web pods (`HealthyHostCount`, 1-min minimum) | 4–6; below 4 only three times, for 1 minute each, deploys included | < 4 for 5 consecutive minutes |
+| 5xx as % of requests (target + ALB), 5-min windows with ≥100 requests | median 0%, p99 0.9%, max 2.65% | > 5% in 2 consecutive windows |
+| p95 `TargetResponseTime` (time to the web pods' first response byte), 5-min | median 0.8 s, p99 2.1 s; short spikes to 10–28 s around 03:40 UTC on some nights | > 5 s for 3 consecutive windows (never happened in the 14 days) |
+
+`chicago-invenio-alb-healthy-targets` is the best single "is the site
+serving" signal. It also catches web pods that can't be scheduled or keep
+failing health checks, which Container Insights used to report.
+
+```bash
+export AWS_PROFILE=<your-profile> AWS_DEFAULT_REGION=us-east-2
+TOPIC=arn:aws:sns:us-east-2:${AWS_ACCOUNT}:chicago-invenio-alerts
+LB=app/k8s-invenio-invenio-045be042be/81d27c95610e7615
+TG=targetgroup/k8s-invenio-inveniow-2be01e66e0/e4e8e00f5cd633e0   # changes if the Ingress is recreated
+
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-alb-healthy-targets \
+  --namespace AWS/ApplicationELB --metric-name HealthyHostCount \
+  --dimensions Name=LoadBalancer,Value=$LB Name=TargetGroup,Value=$TG \
+  --statistic Minimum --period 60 --evaluation-periods 5 --datapoints-to-alarm 5 \
+  --threshold 4 --comparison-operator LessThanThreshold --treat-missing-data breaching \
+  --alarm-actions $TOPIC --ok-actions $TOPIC --tags Key=project,Value=chicago-invenio
+
+# 5xx rate: metric math over RequestCount, HTTPCode_Target_5XX_Count, HTTPCode_ELB_5XX_Count
+#   rate = IF(req >= 100, 100 * (FILL(t5, 0) + FILL(e5, 0)) / req, 0)
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-alb-5xx-rate --metrics '[
+  {"Id":"req","ReturnData":false,"MetricStat":{"Metric":{"Namespace":"AWS/ApplicationELB","MetricName":"RequestCount","Dimensions":[{"Name":"LoadBalancer","Value":"'$LB'"}]},"Period":300,"Stat":"Sum"}},
+  {"Id":"t5","ReturnData":false,"MetricStat":{"Metric":{"Namespace":"AWS/ApplicationELB","MetricName":"HTTPCode_Target_5XX_Count","Dimensions":[{"Name":"LoadBalancer","Value":"'$LB'"}]},"Period":300,"Stat":"Sum"}},
+  {"Id":"e5","ReturnData":false,"MetricStat":{"Metric":{"Namespace":"AWS/ApplicationELB","MetricName":"HTTPCode_ELB_5XX_Count","Dimensions":[{"Name":"LoadBalancer","Value":"'$LB'"}]},"Period":300,"Stat":"Sum"}},
+  {"Id":"rate","ReturnData":true,"Label":"5xx % of requests","Expression":"IF(req >= 100, 100 * (FILL(t5, 0) + FILL(e5, 0)) / req, 0)"}]' \
+  --evaluation-periods 2 --datapoints-to-alarm 2 --threshold 5 --comparison-operator GreaterThanThreshold \
+  --treat-missing-data notBreaching --alarm-actions $TOPIC --ok-actions $TOPIC --tags Key=project,Value=chicago-invenio
+
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-alb-latency-p95 \
+  --namespace AWS/ApplicationELB --metric-name TargetResponseTime --dimensions Name=LoadBalancer,Value=$LB \
+  --extended-statistic p95 --period 300 --evaluation-periods 3 --datapoints-to-alarm 3 \
+  --threshold 5 --comparison-operator GreaterThanThreshold --treat-missing-data notBreaching \
+  --alarm-actions $TOPIC --ok-actions $TOPIC --tags Key=project,Value=chicago-invenio
+```
+
+If the HPA minimum changes, change the healthy-targets threshold to match.
 
 ### Verify
 

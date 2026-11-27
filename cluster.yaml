@@ -8,6 +8,14 @@ metadata:
   tags:
     project: chicago-invenio
 
+# eksctl's default VPC (public + private subnets in 3 AZs). The nodes run in the
+# public subnets (no privateNetworking), so the default single NAT gateway for
+# the private subnets carried no traffic. It was removed on 27 Nov 2026; see
+# docs/setup/aws-cost-reductions.md#unused-nat-gateway. Keep it disabled.
+vpc:
+  nat:
+    gateway: Disable
+
 managedNodeGroups:
   - name: workers
     instanceType: t3.xlarge

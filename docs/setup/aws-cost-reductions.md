@@ -30,7 +30,7 @@ them out. Checked 27 November 2026 (Cost Explorer, `project` tag absent):
 |---|---|---|
 | CloudWatch (us-east-2): Container Insights, logs, alarms | $135–195 | CloudWatch usage isn't allocated by resource tag. See [CloudWatch](#cloudwatch). |
 | AWS X-Ray (us-east-2) | $17–34 in Sep–Oct, $0 since 10 Nov | Application Signals traces; stopped by the 9 Nov 2026 monitoring change |
-| Public IPv4 addresses (VPC, us-east-2) | ~$15 | 3 node IPs, 3 ALB IPs and the NAT gateway's IP, at $0.005/hour each. Not taggable for cost allocation. |
+| Public IPv4 addresses (VPC, us-east-2) | ~$15 | 3 node IPs and 3 ALB IPs (the NAT gateway's IP until 27 Nov 2026), at $0.005/hour each. Not taggable for cost allocation. |
 | EBS volumes for the OpenSearch and RabbitMQ PVCs | ~$5.50 | Created by the EBS CSI driver without tags: the `gp3` storage class doesn't set any. Existing volumes tagged 27 Nov 2026, so from 28 Nov these are counted by the tag filter; new volumes still need the storage class fix (below). |
 | RDS backup storage beyond the free allowance | ~$2 | Not allocated by tag |
 | Route 53 hosted zone `uchicago.cottagelabs.com` | ~$0.60 | Not allocated by tag |
@@ -108,9 +108,9 @@ distribution has no web ACL.
 | [Correct visitor IP addresses](#correct-visitor-ip-addresses) | Done, 25 Sep 2026 | None directly; fixes rate limiting and stats, and is needed before CloudFront |
 | [CloudFront in front of the ALB](#cloudfront) | Done, 25 Sep 2026 (pay-as-you-go) | ALB: $204 → ~$60/month, but CloudFront ~$300/month at November's traffic |
 | [Pro plan and WAF](#moving-to-the-pro-plan-and-adding-a-waf) | Root-domain split done 27 Nov 2026; Pro subscription and WAF next | ~$285/month at November's traffic (CloudFront ~$300 → $15) |
-| [CloudWatch: turn off enhanced observability, set log retention](#cloudwatch) | **Proposed, awaiting approval** | ~$75–105/month (to be measured) |
+| [CloudWatch: Container Insights metrics off (logs kept), replacement alarms, log retention](#cloudwatch) | Done 27 Nov 2026 | ~$125/month (confirm on the bill from 28 Nov) |
 | [Delete the import S3 bucket](#import-bucket) | **Proposed, awaiting decision** | ~$9/month |
-| [Remove the unused NAT gateway](#unused-nat-gateway) | **Proposed, awaiting approval** | ~$36/month |
+| [Remove the unused NAT gateway](#unused-nat-gateway) | Done 27 Nov 2026 | ~$36/month |
 | [Tag the PVC volumes](#costs-the-tag-filter-misses) | Existing volumes done 27 Nov 2026; storage class change proposed | None; makes ~$5.50/month visible to the tag filter |
 | [Compute Savings Plan](#compute-savings-plan-not-pursued) | Not pursued | ~25–30% of EC2 on-demand spend |
 
@@ -722,66 +722,136 @@ the money:
 
 ## CloudWatch
 
-**Status: proposed, not yet done (24 November 2026).**
+**Status: done 27 November 2026** (see the implementation record). The first version of this
+section proposed switching to *standard* Container Insights. Checked against the
+cluster and AWS pricing, that would cost **more**, so the plan is now to turn
+Container Insights metrics off, keep log collection, and replace the two alarms.
 
-CloudWatch costs ~$4.50/day (~$135/month). About $4.30 of that is
-`CW:ObservationUsage`: the price of Container Insights **enhanced
-observability**, which the `amazon-cloudwatch-observability` add-on turns on by
-default. The agent's config in the cluster confirms it
-(`kubectl -n amazon-cloudwatch get amazoncloudwatchagents cloudwatch-agent -o jsonpath='{.spec.config}'`
-shows `"enhanced_container_insights":true`), and it also still collects
-Application Signals. The `/aws/application-signals/data` log group stopped
-receiving data after the 9 November 2026 change, but the agent is still set
-up for it. APM now comes from Sentry
-([aws-monitoring-and-alerting.md](aws-monitoring-and-alerting.md)).
+CloudWatch costs ~$4.50/day (~$135/month), untagged. About $4.30 of that is
+`CW:ObservationUsage`: Container Insights **enhanced observability**, which the
+`amazon-cloudwatch-observability` add-on (v6.5.0) enables by default. It
+currently publishes ~4,550 active metrics in the `ContainerInsights` namespace.
+APM now comes from Sentry ([aws-monitoring-and-alerting.md](aws-monitoring-and-alerting.md)).
 
-### 1. Switch to standard Container Insights and turn off Application Signals
+### Options compared
 
-Standard Container Insights keeps the node, pod and namespace metrics and the
-`ContainerInsights` namespace the alarms use. It drops the per-container
-detail and the observation pricing. Its metrics are billed as custom metrics
-instead, so the saving needs measuring. The estimate is ~$135 → ~$30–60/month.
+Cluster size, 27 November 2026: 3 nodes, 54 pods (30 in `kube-system`), 27
+services, 5 namespaces. The performance logs that Container Insights builds its
+metrics from run at 4.5 GB/day; application logs at 0.5 GB/day.
 
-The add-on's `agent.config` replaces the agent's whole config, so it has to
-restate the cluster name. `--resolve-conflicts PRESERVE` keeps any manual
-changes to the add-on's resources.
+| Option | ~Monthly | Keeps | Loses |
+|---|---|---|---|
+| Today: enhanced observability | ~$135 | Per-container dashboards, both alarms | Nothing |
+| Standard Container Insights | ~$285 | Node/pod/service dashboards | Per-container detail; the crash-loop alarm's `[ClusterName, Namespace]` dimension set isn't in the standard metric list |
+| **Metrics off, logs kept** (recommended) | **~$10** | Application, host and dataplane logs (Fluent Bit); replacement alarms; `kubectl top` and the autoscaler (metrics-server, unaffected) | Container Insights dashboards; the NotReady-node signal |
+| OpenTelemetry-based Container Insights (`otelContainerInsights`) | unknown, perhaps ~$10–20 | Metrics and dashboards | Billed at $0.08/GB ingested. New in this add-on version, and the alarms would need rebuilding. Evaluate later if the dashboards are missed. |
+
+How the standard figure was reached: standard mode bills metrics as custom
+metrics ($0.30 each per month). AWS's pricing example counts ~24 per cluster,
+8 per node, 9 per pod, 6 per service and 6 per namespace, so here
+24 + 3×8 + 54×9 + 27×6 + 5×6 ≈ 730 metrics, about $220. Standard mode also bills
+the performance log ingestion (4.5 GB/day × $0.50/GB, ~$67), which enhanced
+mode doesn't. The web autoscaler's churn (below) creates new pod metrics all
+day, which would add to that.
+
+The recommended option costs: application logs 0.5 GB/day × $0.50/GB ≈ $7.50,
+plus log storage (with the retention below) and two alarms, under $1. The
+saving is **~$125/month**.
+
+### 1. Create the replacement alarms first
+
+Both notify the existing `chicago-invenio-alerts` SNS topic.
+
+**Nodes:** the node group's Auto Scaling group (`eks-workers-4acecc46-f73a-b429-bbea-7e0d4ec7d2b7`)
+already publishes its group metrics, at no charge. This catches an instance
+that's terminated or failing to launch. It doesn't catch a node that is
+running but NotReady, which the Container Insights alarm did.
 
 ```bash
-AWS_PROFILE=<your-profile> aws eks update-addon --region us-east-2 \
-  --cluster-name chicago-invenio --addon-name amazon-cloudwatch-observability \
-  --resolve-conflicts PRESERVE \
-  --configuration-values '{
-    "applicationSignals": {"enabled": false},
-    "manager": {"applicationSignals": {"autoMonitor": {"monitorAllServices": false}}},
-    "agent": {"config": {"logs": {"metrics_collected": {"kubernetes": {
-      "cluster_name": "chicago-invenio", "enhanced_container_insights": false}}}}}
-  }'
+export AWS_PROFILE=<your-profile> AWS_DEFAULT_REGION=us-east-2
+TOPIC=arn:aws:sns:us-east-2:${AWS_ACCOUNT}:chicago-invenio-alerts
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-nodes-in-service \
+  --alarm-description "Fewer than 3 worker nodes in service in the chicago-invenio node group (ASG)" \
+  --namespace AWS/AutoScaling --metric-name GroupInServiceInstances \
+  --dimensions Name=AutoScalingGroupName,Value=eks-workers-4acecc46-f73a-b429-bbea-7e0d4ec7d2b7 \
+  --statistic Minimum --period 60 --evaluation-periods 5 --datapoints-to-alarm 5 \
+  --threshold 3 --comparison-operator LessThanThreshold --treat-missing-data breaching \
+  --alarm-actions $TOPIC --ok-actions $TOPIC --tags Key=project,Value=chicago-invenio
 ```
 
-`containerLogs` (Fluent Bit) is left on, so application logs keep flowing to
-`/aws/containerinsights/chicago-invenio/application`. The traffic analysis
-depends on those logs.
+**Container starts (crash-loop proxy):** a metric filter on the application
+logs counts web (`*** Starting uWSGI`) and worker (`celery@… ready`) starts. The
+autoscaler alone causes ~110 starts a day, at most 6 in any 15 minutes
+(9–27 Nov 2026), so the alarm fires above 12 in 15 minutes. That's the
+signature of containers restarting repeatedly. The pattern was checked with
+`aws logs test-metric-filter` against real log lines (matches both start
+lines, ignores worker respawns).
+
+```bash
+aws logs put-metric-filter --log-group-name /aws/containerinsights/chicago-invenio/application \
+  --filter-name chicago-invenio-container-starts \
+  --filter-pattern '{ ($.kubernetes.container_name = "web" && $.log = "*** Starting uWSGI*") || ($.kubernetes.container_name = "worker" && $.log = "*celery@* ready*") }' \
+  --metric-transformations metricName=ContainerStarts,metricNamespace=ChicagoInvenio,metricValue=1,defaultValue=0
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-container-starts \
+  --alarm-description "More than 12 web/worker container starts in 15 minutes: containers restarting repeatedly (crash loop), or very heavy autoscaling" \
+  --namespace ChicagoInvenio --metric-name ContainerStarts --statistic Sum \
+  --period 900 --evaluation-periods 1 --threshold 12 --comparison-operator GreaterThanThreshold \
+  --treat-missing-data notBreaching --alarm-actions $TOPIC --tags Key=project,Value=chicago-invenio
+```
+
+Wait until both alarms show `OK` (the container-starts one needs a start to
+publish its first datapoint; with ~110 a day that's within minutes).
+
+### 2. Turn off Container Insights metrics and Application Signals
+
+`containerLogs` (Fluent Bit) stays on, so application logs keep flowing to
+`/aws/containerinsights/chicago-invenio/application`. The traffic analysis and
+the container-starts alarm depend on them. `--resolve-conflicts PRESERVE` keeps
+manual changes to the add-on's resources.
+
+```bash
+aws eks describe-addon --cluster-name chicago-invenio --addon-name amazon-cloudwatch-observability \
+  --query addon.configurationValues --output text      # save as the rollback value
+aws eks update-addon --cluster-name chicago-invenio --addon-name amazon-cloudwatch-observability \
+  --resolve-conflicts PRESERVE --configuration-values '{
+    "containerInsights": {"enabled": false},
+    "applicationSignals": {"enabled": false},
+    "manager": {"applicationSignals": {"autoMonitor": {"monitorAllServices": false}}},
+    "agent": {"mode": "deployment", "replicas": 0}
+  }'
+aws eks wait addon-active --cluster-name chicago-invenio --addon-name amazon-cloudwatch-observability
+```
+
+The `agent` setting matters. With Container Insights and Application Signals
+off, the CloudWatch agent DaemonSet is left with an empty config
+(`{"agent":{"region":"us-east-2"}}`) and crash-loops (*cannot retrieve the
+configuration*). Running it as a Deployment with 0 replicas stops it cleanly.
+Fluent Bit is a separate DaemonSet and is unaffected.
 
 **Check afterwards:**
 
-- The agent config shows `"enhanced_container_insights":false` (command above),
-  and the `cloudwatch-agent` pods restarted cleanly.
-- Both Container Insights alarms still get data. `chicago-invenio-node-failure`
-  uses `cluster_failed_node_count`, which standard mode publishes.
-  `chicago-invenio-pod-crashlooping` queries `pod_number_of_container_restarts`
-  by `ClusterName, Namespace`. Confirm it isn't stuck in `INSUFFICIENT_DATA`
-  after an hour; if it is, rewrite the query against the dimensions standard
-  mode does publish (`aws cloudwatch list-metrics --namespace ContainerInsights --metric-name pod_number_of_container_restarts`).
-- Web pods aren't instrumented again (no `OTEL_*` env vars on `invenio-web`;
-  see the uwsgi deadlock notes in [aws-monitoring-and-alerting.md](aws-monitoring-and-alerting.md)).
-- After 7 days, compare the daily CloudWatch cost (query above, `DAILY`
-  granularity). If `MetricMonitorUsage` comes back larger than expected, the
-  fallback is to keep only Fluent Bit (`"containerInsights": {"enabled": false}`)
-  and replace the node-failure alarm with EC2 status-check alarms.
+- `kubectl -n amazon-cloudwatch get pods,ds,deploy`: `fluent-bit` 3/3,
+  `cloudwatch-agent` 0/0.
+- New events still arriving in the application log group (`aws logs tail
+  /aws/containerinsights/chicago-invenio/application --since 5m | head`).
+- The `/aws/containerinsights/chicago-invenio/performance` log group stops
+  receiving data (CloudWatch `AWS/Logs` `IncomingBytes`).
+- Web pods aren't instrumented again: no `OTEL_*` variables in `invenio-web`'s
+  environment (see the uwsgi deadlock notes in
+  [aws-monitoring-and-alerting.md](aws-monitoring-and-alerting.md)).
+- `kubectl top pods -n invenio` and the web HPA still work (they use
+  metrics-server).
+- The next day: `CW:ObservationUsage` in the daily CloudWatch cost (query in
+  [Costs the tag filter misses](#costs-the-tag-filter-misses)) is ~$0.
 
-**Rollback:** run the same command with `"enhanced_container_insights": true`.
+Then delete the two old alarms, which will sit in `INSUFFICIENT_DATA`:
+`aws cloudwatch delete-alarms --alarm-names chicago-invenio-node-failure chicago-invenio-pod-crashlooping`.
 
-### 2. Log retention
+**Rollback:** `update-addon` with the saved configuration value (re-enables
+enhanced observability), then recreate the two alarms from
+[aws-monitoring-and-alerting.md](aws-monitoring-and-alerting.md#alerting).
+
+### 3. Log retention
 
 No log group has a retention period, so logs are kept and billed forever
 (~44 GB stored by November 2026, at $0.03/GB-month). The saving is small today,
@@ -828,7 +898,7 @@ Remove the claim, PV and storage class first, then the
 
 ## Unused NAT gateway
 
-**Status: proposed (27 November 2026).**
+**Status: removed 27 November 2026** (see the implementation record).
 
 eksctl created a NAT gateway (`nat-09bb14bfff348e27c`) for the cluster's
 private subnets. Nothing uses it:
@@ -841,13 +911,39 @@ private subnets. Nothing uses it:
 - CloudWatch `AWS/NATGateway` `BytesOutToDestination` has been **0** every
   month since August 2026.
 
-It costs ~$33/month in hours plus ~$3.65/month for its public IP. To remove it:
-delete the default route (`0.0.0.0/0 → nat-…`) from the private subnets' route
-tables, delete the NAT gateway, then release its Elastic IP. The NAT is part of
-eksctl's CloudFormation stack, so check first how eksctl handles it
-(`vpc.nat.gateway: Disable` in `cluster.yaml`), so that a later
-`eksctl` operation doesn't recreate it. If nodes are ever moved into the
-private subnets, they'll need a NAT gateway again.
+It cost ~$33/month in hours plus ~$3.65/month for its public IP.
+
+**Why it existed:** `cluster.yaml` had no `vpc:` section, so eksctl created
+its default VPC: public and private subnets in three AZs, with a single NAT
+gateway for the private subnets. The managed node group doesn't set
+`privateNetworking: true`, so eksctl put the nodes in the public subnets, and
+nothing needing the internet ever ran behind the NAT.
+
+**How it was removed:** eksctl can't change the NAT mode of an existing cluster,
+and deleting the NAT by hand would leave eksctl's CloudFormation stack
+(`eksctl-chicago-invenio-cluster`, which also holds the EKS cluster) out of
+step. So the stack's template was edited instead. The five NAT resources
+(`NATGateway`, `NATIP`, `NATPrivateSubnetRouteUSEAST2A/B/C`), which nothing else
+referenced, were removed, and the `FeatureNATMode` output that eksctl reads was
+changed from `Single` to `Disable`. A change set was reviewed first: exactly 5
+`Remove` actions, nothing else. `cluster.yaml` now says
+`vpc.nat.gateway: Disable`, to match.
+
+```bash
+aws cloudformation get-template --stack-name eksctl-chicago-invenio-cluster --template-stage Original \
+  --query TemplateBody > template.json          # keep as the rollback copy
+# edit: delete the 5 resources; Outputs.FeatureNATMode.Value = "Disable"
+aws cloudformation create-change-set --stack-name eksctl-chicago-invenio-cluster \
+  --change-set-name remove-unused-nat-gateway --template-body file://template-nonat.json \
+  --capabilities CAPABILITY_IAM --tags <the stack's existing tags>
+aws cloudformation describe-change-set ...       # review: only the 5 Remove actions
+aws cloudformation execute-change-set --stack-name eksctl-chicago-invenio-cluster \
+  --change-set-name remove-unused-nat-gateway
+```
+
+**If nodes are ever moved into the private subnets**, they'll need a NAT gateway
+again: set `vpc.nat.gateway: Single` and add the resources back to the stack
+the same way.
 
 ---
 
@@ -877,12 +973,15 @@ shares it.
 | 27 Nov 2026 | ALB restriction, step 2: Helm revision 55 (13:20:13 UTC) added `alb.ingress.kubernetes.io/conditions.invenio-web` (in `values-uchicago-private.yaml`). Dry-run diff against revision 54 showed only that annotation, **after** `values-uchicago.yaml`'s image tag was corrected from `b1f6b065…` (pushed 12 Oct) to the deployed `f1246395…` (pushed 20 Nov). The repo had been behind production, so a plain upgrade would have rolled the app back. The listener rules gained the header condition within 5 s; default action fixed 404. Through CloudFront 200; direct to the ALB 404 (also with a wrong header value). The probe, with automatic rollback armed, saw no failures. |
 | 27 Nov 2026 | The secret moved to Kubernetes Secret `invenio-origin-verify`, read by a chart `lookup` (`ingress.originVerify`), so it isn't in anyone's values file. Revision 56 (13:27:03 UTC) rendered an identical condition annotation and also made the ALB HTTPS-only (step 3a). |
 | 27 Nov 2026 | Step 3b, revision 57 (13:28:17 UTC): `security-group-prefix-lists: pl-b6a144df` plus a temporary `inbound-cidrs: 0.0.0.0/0`; security group showed both within 5 s. Step 3c, revision 58 (13:29:29 UTC): `inbound-cidrs` removed; security group = prefix list on 443 only. Direct connections to the ALB now fail; home, search, API and OAI 200 through CloudFront; ALB target health all healthy; no probe failures or rollbacks across revisions 56–58. |
+| 27 Nov 2026 | CloudWatch: created alarms `chicago-invenio-nodes-in-service` (ASG `GroupInServiceInstances` < 3 for 5 min) and `chicago-invenio-container-starts` (metric filter on application logs → `ChicagoInvenio/ContainerStarts`, > 12 in 15 min); both `OK` before anything was removed. 14:41 UTC: add-on `amazon-cloudwatch-observability` updated to turn off Container Insights and Application Signals (previous config: `{"manager":{"applicationSignals":{"autoMonitor":{"monitorAllServices":false}}}}`). The agent then crash-looped on an empty config, so at 14:43 UTC it was set to `{"mode":"deployment","replicas":0}`. Fluent Bit 3/3, application logs still arriving, no `OTEL_*` on web pods, `kubectl top` and the HPA working, site 200 throughout. Deleted alarms `chicago-invenio-node-failure` and `chicago-invenio-pod-crashlooping`. Log retention set: application 180 days, performance/dataplane/host/service-events 30, application-signals 7. |
+| 27 Nov 2026 | NAT gateway `nat-09bb14bfff348e27c` removed via CloudFormation change set `remove-unused-nat-gateway` on `eksctl-chicago-invenio-cluster` (15:27:03–15:28:38 UTC). It removed the 3 private routes, the NAT gateway and EIP `eipalloc-0869ad08dde43250d`; `FeatureNATMode` output set to `Disable`. 18 probe checks all 200. Afterwards: cluster ACTIVE, 3 nodes Ready, all pods Running, celery ping, DB and Redis checks from a worker OK, all alarms OK; private route tables have only the local route. `cluster.yaml` updated with `vpc.nat.gateway: Disable`. |
 
 Follow-ups:
 
 - ~~Late October 2026: check the EFS IA figures.~~ Done in the
   [November 2026 review](#november-2026-review): EFS fell from $216 to ~$74/month.
-- Pending approval: [unused NAT gateway](#unused-nat-gateway), [PVC storage class tags](#costs-the-tag-filter-misses),
+- 28–29 Nov 2026: confirm `CW:ObservationUsage` has dropped to ~$0 in the daily CloudWatch cost.
+- Pending approval: [PVC storage class tags](#costs-the-tag-filter-misses),
   WAF rules to Block (after reviewing a week of logs, from about 4 December 2026),
   [CloudWatch changes](#cloudwatch), [import bucket](#import-bucket).
 - About a month after the WAF starts blocking, re-run the
