@@ -1,7 +1,7 @@
 [
   {
     "Name": "rate-limit-per-ip",
-    "Priority": 0,
+    "Priority": 10,
     "Statement": {
       "RateBasedStatement": {
         "Limit": 1000,
@@ -9,43 +9,126 @@
         "AggregateKeyType": "IP",
         "ScopeDownStatement": {
           "NotStatement": {
-            "Statement": { "IPSetReferenceStatement": { "ARN": "${CAMPUS_IP_SET_ARN}" } }
+            "Statement": {
+              "IPSetReferenceStatement": {
+                "ARN": "${CAMPUS_IP_SET_ARN}"
+              }
+            }
           }
         }
       }
     },
-    "Action": { "Count": {} },
-    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "rate-limit-per-ip" }
+    "Action": {
+      "Count": {}
+    },
+    "VisibilityConfig": {
+      "SampledRequestsEnabled": true,
+      "CloudWatchMetricsEnabled": true,
+      "MetricName": "rate-limit-per-ip"
+    }
   },
   {
     "Name": "impossible-search-params",
-    "Priority": 1,
+    "Priority": 11,
     "Statement": {
-      "RegexMatchStatement": {
-        "RegexString": "(^|&)(p|page)=[0-9]{5,}(&|$)|(^|&)(s|size)=[0-9]{4,}(&|$)",
-        "FieldToMatch": { "QueryString": {} },
-        "TextTransformations": [ { "Priority": 0, "Type": "URL_DECODE" } ]
+      "OrStatement": {
+        "Statements": [
+          {
+            "SizeConstraintStatement": {
+              "FieldToMatch": {
+                "SingleQueryArgument": {
+                  "Name": "p"
+                }
+              },
+              "ComparisonOperator": "GT",
+              "Size": 4,
+              "TextTransformations": [
+                {
+                  "Priority": 0,
+                  "Type": "URL_DECODE"
+                }
+              ]
+            }
+          },
+          {
+            "SizeConstraintStatement": {
+              "FieldToMatch": {
+                "SingleQueryArgument": {
+                  "Name": "page"
+                }
+              },
+              "ComparisonOperator": "GT",
+              "Size": 4,
+              "TextTransformations": [
+                {
+                  "Priority": 0,
+                  "Type": "URL_DECODE"
+                }
+              ]
+            }
+          },
+          {
+            "SizeConstraintStatement": {
+              "FieldToMatch": {
+                "SingleQueryArgument": {
+                  "Name": "s"
+                }
+              },
+              "ComparisonOperator": "GT",
+              "Size": 3,
+              "TextTransformations": [
+                {
+                  "Priority": 0,
+                  "Type": "URL_DECODE"
+                }
+              ]
+            }
+          },
+          {
+            "SizeConstraintStatement": {
+              "FieldToMatch": {
+                "SingleQueryArgument": {
+                  "Name": "size"
+                }
+              },
+              "ComparisonOperator": "GT",
+              "Size": 3,
+              "TextTransformations": [
+                {
+                  "Priority": 0,
+                  "Type": "URL_DECODE"
+                }
+              ]
+            }
+          }
+        ]
       }
     },
-    "Action": { "Count": {} },
-    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "impossible-search-params" }
-  },
-  {
-    "Name": "aws-ip-reputation",
-    "Priority": 2,
-    "Statement": {
-      "ManagedRuleGroupStatement": { "VendorName": "AWS", "Name": "AWSManagedRulesAmazonIpReputationList" }
+    "Action": {
+      "Count": {}
     },
-    "OverrideAction": { "Count": {} },
-    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "aws-ip-reputation" }
+    "VisibilityConfig": {
+      "SampledRequestsEnabled": true,
+      "CloudWatchMetricsEnabled": true,
+      "MetricName": "impossible-search-params"
+    }
   },
   {
     "Name": "aws-anonymous-and-hosting-ips",
-    "Priority": 3,
+    "Priority": 12,
     "Statement": {
-      "ManagedRuleGroupStatement": { "VendorName": "AWS", "Name": "AWSManagedRulesAnonymousIpList" }
+      "ManagedRuleGroupStatement": {
+        "VendorName": "AWS",
+        "Name": "AWSManagedRulesAnonymousIpList"
+      }
     },
-    "OverrideAction": { "Count": {} },
-    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "aws-anonymous-and-hosting-ips" }
+    "OverrideAction": {
+      "Count": {}
+    },
+    "VisibilityConfig": {
+      "SampledRequestsEnabled": true,
+      "CloudWatchMetricsEnabled": true,
+      "MetricName": "aws-anonymous-and-hosting-ips"
+    }
   }
 ]

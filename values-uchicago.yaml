@@ -8,7 +8,7 @@ global:
 ## ECR registry and certificate ARN are in values-uchicago-private.yaml (gitignored).
 image:
   repository: chicago-invenio
-  tag: "b1f6b065ecd8d13e3611056da29affe17d9ff59c"
+  tag: "f1246395d9927a4df47ad23a9236861edd499d6c"
   pullPolicy: Always
 
 ingress:
@@ -19,10 +19,21 @@ ingress:
   annotations:
     alb.ingress.kubernetes.io/scheme: internet-facing
     alb.ingress.kubernetes.io/target-type: ip
-    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
-    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    # HTTPS only: CloudFront is the only client (origin protocol https-only) and
+    # redirects viewers from HTTP itself. One port also keeps the CloudFront
+    # prefix list (weight 55) within the 60-rule security group quota.
+    # docs/setup/aws-cost-reductions.md#before-blocking-anything-accept-traffic-only-from-cloudfront
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    # Only CloudFront's origin-facing addresses (AWS-managed prefix list
+    # com.amazonaws.global.cloudfront.origin-facing, us-east-2) may connect.
+    alb.ingress.kubernetes.io/security-group-prefix-lists: pl-b6a144df
     alb.ingress.kubernetes.io/tags: project=chicago-invenio
     alb.ingress.kubernetes.io/healthcheck-path: /ping
+  # Only requests carrying CloudFront's secret X-Origin-Verify header reach the
+  # app. The value lives in the Secret below (create it before deploying), not here.
+  # docs/setup/aws-cost-reductions.md#before-blocking-anything-accept-traffic-only-from-cloudfront
+  originVerify:
+    secretName: invenio-origin-verify
 
 invenio:
   hostname: knowledge.uchicago.edu

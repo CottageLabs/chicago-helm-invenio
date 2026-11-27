@@ -35,6 +35,12 @@ AWS_PROFILE=<your-profile> aws ce update-cost-allocation-tags-status \
   --region us-east-1
 ```
 
+Tag every resource created below with `project=chicago-invenio`. Some costs
+can't be tagged (CloudWatch, public IPv4 addresses, Route 53, RDS backup
+storage), and volumes created by Kubernetes need the storage class to tag
+them. See
+[aws-cost-reductions.md](aws-cost-reductions.md#costs-the-tag-filter-misses).
+
 ### Create ECR repository
 
 ```bash

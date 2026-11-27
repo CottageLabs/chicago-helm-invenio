@@ -6,6 +6,8 @@ revisited if usage changes.
 
 When reporting costs for this project, filter Cost Explorer by the
 `project=chicago-invenio` tag: the AWS account is shared with another project.
+The tag filter misses some costs: see
+[Costs the tag filter misses](#costs-the-tag-filter-misses).
 
 ## Where the money goes
 
@@ -19,27 +21,70 @@ August 2026, from Cost Explorer (tagged `project=chicago-invenio`):
 | NAT gateway, ALB hours and LCUs | ~$67 | |
 | RDS, ElastiCache, EBS, ECR, other | ~$80 | |
 
-CloudWatch is **not tagged**, so the tag filter leaves it out. Query it
-separately. Everything in us-east-2 belongs to this project; the other
-project's costs are in EU regions:
+### Costs the tag filter misses
+
+Some of this project's costs carry no `project` tag, so the tag filter leaves
+them out. Checked 27 November 2026 (Cost Explorer, `project` tag absent):
+
+| Untagged cost | ~Monthly | Why it's untagged |
+|---|---|---|
+| CloudWatch (us-east-2): Container Insights, logs, alarms | $135–195 | CloudWatch usage isn't allocated by resource tag. See [CloudWatch](#cloudwatch). |
+| AWS X-Ray (us-east-2) | $17–34 in Sep–Oct, $0 since 10 Nov | Application Signals traces; stopped by the 9 Nov 2026 monitoring change |
+| Public IPv4 addresses (VPC, us-east-2) | ~$15 | 3 node IPs, 3 ALB IPs and the NAT gateway's IP, at $0.005/hour each. Not taggable for cost allocation. |
+| EBS volumes for the OpenSearch and RabbitMQ PVCs | ~$5.50 | Created by the EBS CSI driver without tags: the `gp3` storage class doesn't set any. Existing volumes tagged 27 Nov 2026, so from 28 Nov these are counted by the tag filter; new volumes still need the storage class fix (below). |
+| RDS backup storage beyond the free allowance | ~$2 | Not allocated by tag |
+| Route 53 hosted zone `uchicago.cottagelabs.com` | ~$0.60 | Not allocated by tag |
+
+CloudFront (including the redirect distribution), WAF and AWS Backup **are**
+tagged. Check the CloudFront Pro plan's $15 fee and the WAF log group's
+storage (us-east-1) once they appear on the bill (first expected December 2026).
+
+Everything untagged in **us-east-2** is this project's, except the small
+`cl-passbolt` S3 bucket. The other project's untagged costs are in EU regions
+and in two us-east-1 S3 buckets (`cl-elasticsearch-backups`,
+`doaj-misc-backups`). So the full monthly cost is the tag filter plus
+untagged us-east-2, plus Route 53:
 
 ```bash
 AWS_PROFILE=<your-profile> aws ce get-cost-and-usage --time-period Start=2026-11-01,End=2026-12-01 \
-  --granularity MONTHLY --metrics UnblendedCost \
-  --filter '{"Dimensions":{"Key":"SERVICE","Values":["AmazonCloudWatch"]}}' \
-  --group-by Type=DIMENSION,Key=USAGE_TYPE
+  --granularity MONTHLY --metrics UnblendedCost --group-by Type=DIMENSION,Key=SERVICE \
+  --filter '{"And":[{"Tags":{"Key":"project","MatchOptions":["ABSENT"]}},
+    {"Or":[{"Dimensions":{"Key":"REGION","Values":["us-east-2"]}},
+           {"Dimensions":{"Key":"SERVICE","Values":["Amazon Route 53"]}}]}]}'
 ```
+
+**Fixing the PVC volume tags.** The four existing volumes were tagged on
+27 November 2026. Still proposed: make the storage class tag future ones. The EBS CSI driver supports
+`tagSpecification_N` parameters, but StorageClass parameters can't be changed
+in place, so the class has to be deleted and recreated. Existing PVs keep
+working, because a class is only read when a volume is provisioned.
+
+```bash
+# Existing volumes (PVCs: OpenSearch masters 0-2, RabbitMQ)
+AWS_PROFILE=<your-profile> aws ec2 create-tags --region us-east-2 --tags Key=project,Value=chicago-invenio \
+  --resources $(AWS_PROFILE=<your-profile> aws ec2 describe-volumes --region us-east-2 \
+     --output text --query 'Volumes[?Tags[?Key==`kubernetes.io/created-for/pvc/name`] && !(Tags[?Key==`project`])].VolumeId')
+```
+
+In `k8s/storageclasses.yaml`, add `tagSpecification_1: "project=chicago-invenio"`
+under the `gp3` class's `parameters`. Then
+`kubectl delete storageclass gp3 && kubectl apply -f k8s/storageclasses.yaml`.
 
 ## November 2026 review
 
 The September changes worked, but the bill barely moved, because traffic grew
-and monitoring was added at the same time. Monthly totals, including CloudWatch:
+and monitoring was added at the same time. Monthly totals, including the
+[untagged costs](#costs-the-tag-filter-misses):
 
-| | Aug | Sep | Oct | Nov (projected from 1–23 Nov) |
+| | Aug | Sep | Oct | Nov (projected) |
 |---|---|---|---|---|
 | Tagged `project=chicago-invenio` | $1,010 | $949 | $978 | ~$1,073 |
 | CloudWatch (untagged) | $37 | $197 | $185 | ~$135 |
-| **Total** | **~$1,047** | **~$1,146** | **~$1,163** | **~$1,208** |
+| X-Ray (untagged; stopped 10 Nov) | $0 | $17 | $34 | $9 |
+| Public IPv4, PVC volumes, RDS backup, Route 53 (untagged) | $19 | $18 | $21 | ~$22 |
+| **Total** | **~$1,066** | **~$1,181** | **~$1,218** | **~$1,239** |
+
+Tagged costs for November are projected from 1–23 Nov; untagged from 1–27 Nov.
 
 | Line | Aug | Nov (projected) | Why |
 |---|---|---|---|
@@ -65,6 +110,8 @@ distribution has no web ACL.
 | [Pro plan and WAF](#moving-to-the-pro-plan-and-adding-a-waf) | Root-domain split done 27 Nov 2026; Pro subscription and WAF next | ~$285/month at November's traffic (CloudFront ~$300 → $15) |
 | [CloudWatch: turn off enhanced observability, set log retention](#cloudwatch) | **Proposed, awaiting approval** | ~$75–105/month (to be measured) |
 | [Delete the import S3 bucket](#import-bucket) | **Proposed, awaiting decision** | ~$9/month |
+| [Remove the unused NAT gateway](#unused-nat-gateway) | **Proposed, awaiting approval** | ~$36/month |
+| [Tag the PVC volumes](#costs-the-tag-filter-misses) | Existing volumes done 27 Nov 2026; storage class change proposed | None; makes ~$5.50/month visible to the tag filter |
 | [Compute Savings Plan](#compute-savings-plan-not-pursued) | Not pursued | ~25–30% of EC2 on-demand spend |
 
 ---
@@ -417,15 +464,15 @@ That's optional: no request with that host reaches the app any more.
 
 #### The rules
 
-[waf/web-acl-rules.json](waf/web-acl-rules.json) (88 WCU plus the rate rule; the
-web ACL limit is 1,500). The rules were chosen from the November 2026 traffic
+[waf/web-acl-rules.json](waf/web-acl-rules.json): 134 WCU plus the rate rule, added to
+the plan's 925. The web ACL limit is 1,500. The rules were chosen from the November 2026 traffic
 analysis ([investigation/bot-traffic-2026-11.md](../investigation/bot-traffic-2026-11.md)):
 
 | Rule | Matches | Evidence |
 |---|---|---|
 | `rate-limit-per-ip` | More than 1,000 requests in 5 minutes from one IP, excluding campus (128.135.0.0/16, 205.208.0.0/17) | Busiest campus users reach ~225 per 5 minutes; about 10 outside IPs exceeded 300 in a week, the highest being 1,579. This catches bursts only. |
-| `impossible-search-params` | Query string with `p`/`page` of 5+ digits or `s`/`size` of 4+ digits | Bots request `p=471074907`, `s=474394112`. Real paging is below `p=1000` (OpenSearch's 10,000-result window). |
-| `aws-ip-reputation` | `AWSManagedRulesAmazonIpReputationList` | AWS threat intelligence; low false-positive rate |
+| `impossible-search-params` | Query parameter `p`/`page` longer than 4 characters, or `s`/`size` longer than 3 (length checks, because Pro has no regex rules) | Bots request `p=471074907`, `s=474394112`. Real paging is below `p=1000` (OpenSearch's 10,000-result window). |
+| *(plan's own)* | `AWSManagedRulesAmazonIpReputationList`, `CommonRuleSet`, `KnownBadInputsRuleSet` | Added by the Pro subscription. The Common rule set must not block as a whole (uploads). |
 | `aws-anonymous-and-hosting-ips` | `AWSManagedRulesAnonymousIpList`: VPNs, Tor, and hosting providers | ~22% of data goes to unidentified cloud/datacenter IPs |
 
 Before switching `aws-anonymous-and-hosting-ips` to Block, decide about crawlers
@@ -443,44 +490,71 @@ following old links.
 
 #### Steps
 
+**Steps 1–4 done 27 November 2026** (see the implementation record). **Pro plan subscribed 27 November 2026** (in the console). The subscription
+created and attached its own web ACL, `CreatedByCloudFront-8411d104`: default
+Allow, with `AWSManagedRulesAmazonIpReputationList`, `AWSManagedRulesCommonRuleSet`
+and `AWSManagedRulesKnownBadInputsRuleSet`, all in **Count** (925 WCU, no
+logging, no tags). We add our rules to that ACL rather than replacing it, so
+the plan's association isn't disturbed. **Never switch the Common rule set to
+Block as a whole**: its `SizeRestrictions_BODY` rule blocks every upload over
+8 KB. If it's ever used, override that rule to Count.
+
+What Pro allows (AWS docs, November 2026): 25 WAF rules (custom and managed
+together); request body inspection up to 16 KB; rate limiting, geo and header
+rules, CAPTCHA. **No regex-based filtering**, which is why
+`impossible-search-params` uses length checks; no Bot Control.
+
 All WAF resources for CloudFront live in **us-east-1** with scope `CLOUDFRONT`.
 
 ```bash
-export AWS_PROFILE=<your-profile> AWS_REGION=us-east-1
+# AWS CLI v1 ignores AWS_REGION; use AWS_DEFAULT_REGION (or --region on every call)
+export AWS_PROFILE=<your-profile> AWS_DEFAULT_REGION=us-east-1
+ACL_NAME=CreatedByCloudFront-8411d104 ACL_ID=5184a453-470d-4035-9c0f-f023777ff200
 
-# 1. Campus IP set (used to exempt campus from the rate limit)
-CAMPUS_IP_SET_ARN=$(aws wafv2 create-ip-set --scope CLOUDFRONT --name uchicago-campus \
+# 1. Tag the ACL so it shows in cost reports
+ACL_ARN=$(aws wafv2 get-web-acl --scope CLOUDFRONT --name $ACL_NAME --id $ACL_ID --query WebACL.ARN --output text)
+aws wafv2 tag-resource --resource-arn $ACL_ARN --tags Key=project,Value=chicago-invenio
+
+# 2. Campus IP set (used to exempt campus from the rate limit)
+export CAMPUS_IP_SET_ARN=$(aws wafv2 create-ip-set --scope CLOUDFRONT --name uchicago-campus \
   --ip-address-version IPV4 --addresses 128.135.0.0/16 205.208.0.0/17 \
-  --query Summary.ARN --output text)
+  --description "University of Chicago networks, exempt from the per-IP rate limit" \
+  --tags Key=project,Value=chicago-invenio --query Summary.ARN --output text)
+#   (descriptions can't contain brackets)
 
-# 2. Web ACL: default Allow, every rule in Count
-export CAMPUS_IP_SET_ARN
-envsubst < docs/setup/waf/web-acl-rules.json > /tmp/web-acl-rules.json
-WEB_ACL_ARN=$(aws wafv2 create-web-acl --scope CLOUDFRONT --name chicago-invenio \
-  --default-action Allow={} \
-  --visibility-config SampledRequestsEnabled=true,CloudWatchMetricsEnabled=true,MetricName=chicago-invenio \
-  --rules file:///tmp/web-acl-rules.json \
-  --tags Key=project,Value=chicago-invenio \
-  --query Summary.ARN --output text)
+# 3. Append our rules (all Count) to the plan's ACL. update-web-acl replaces the
+#    whole ACL, so start from the current one and keep every other field.
+aws wafv2 get-web-acl --scope CLOUDFRONT --name $ACL_NAME --id $ACL_ID --output json > /tmp/acl.json   # rollback copy
+envsubst < docs/setup/waf/web-acl-rules.json > /tmp/our-rules.json
+jq -s '.[0].WebACL.Rules + .[1]' /tmp/acl.json /tmp/our-rules.json > /tmp/rules-new.json
+aws wafv2 check-capacity --scope CLOUDFRONT --rules file:///tmp/rules-new.json     # must be < 1500
+aws wafv2 update-web-acl --scope CLOUDFRONT --name $ACL_NAME --id $ACL_ID \
+  --lock-token $(jq -r .LockToken /tmp/acl.json) \
+  --default-action "$(jq -c .WebACL.DefaultAction /tmp/acl.json)" \
+  --visibility-config "$(jq -c .WebACL.VisibilityConfig /tmp/acl.json)" \
+  --on-source-d-do-s-protection-config "$(jq -c .WebACL.OnSourceDDoSProtectionConfig /tmp/acl.json)" \
+  --rules file:///tmp/rules-new.json
+#   update-web-acl resets any setting it isn't given, so pass through everything
+#   set in /tmp/acl.json. On 27 Nov 2026 that was only on-source DDoS protection
+#   (ALBLowReputationMode ACTIVE_UNDER_DDOS); the description was empty.
 
-# 3. Logging to CloudWatch (the log group name must start with aws-waf-logs-).
-#    WAF logs include request headers, so we finally get user-agents.
-#    Cookies and Authorization headers are redacted.
+# 4. Logging to CloudWatch. The plan covers CloudWatch Logs *ingestion* for this
+#    ACL's logs; storage (~$1–2/month at 90 days) and Logs Insights queries are
+#    billed. Delivery to S3 or Firehose isn't covered. The log group name must
+#    start with aws-waf-logs-. WAF logs include request headers, so we finally get
+#    user-agents. Cookies and Authorization headers are redacted.
 aws logs create-log-group --log-group-name aws-waf-logs-chicago-invenio --tags project=chicago-invenio
 aws logs put-retention-policy --log-group-name aws-waf-logs-chicago-invenio --retention-in-days 90
 LOG_ARN=$(aws logs describe-log-groups --log-group-name-prefix aws-waf-logs-chicago-invenio \
   --query 'logGroups[0].arn' --output text | sed 's/:\*$//')
 aws wafv2 put-logging-configuration --logging-configuration \
-  "{\"ResourceArn\":\"$WEB_ACL_ARN\",\"LogDestinationConfigs\":[\"$LOG_ARN\"],
+  "{\"ResourceArn\":\"$ACL_ARN\",\"LogDestinationConfigs\":[\"$LOG_ARN\"],
     \"RedactedFields\":[{\"SingleHeader\":{\"Name\":\"cookie\"}},{\"SingleHeader\":{\"Name\":\"authorization\"}}]}"
 ```
 
-4. **Subscribe the distribution to Pro and attach the web ACL** (after the
-   [root-domain split](#first-one-root-domain-per-distribution)) in the
-   CloudFront console (distribution `E240LA3XOMZ4VT` → pricing plan). Choose the
-   existing `chicago-invenio` web ACL. If the console offers "recommended
-   protections", don't accept any blocking rules. Check that the plan accepts
-   our ACL's rules as they are; if it doesn't, stop and review.
+**Rollback** for step 3: `update-web-acl` with the rules from `/tmp/acl.json`
+(and a fresh lock token).
+
 5. **Re-run the upload tests through CloudFront** (see
    [aws-cloudfront.md, step 3](aws-cloudfront.md#3-test-before-switching-dns))
    with a new personal access token. Also check login, search and a file download.
@@ -503,126 +577,106 @@ aws wafv2 put-logging-configuration --logging-configuration \
 
 #### Before blocking anything: accept traffic only from CloudFront
 
-**Status: proposed (27 November 2026).** Do this before any WAF rule is
-switched to Block.
+**Status: done 27 November 2026** (Helm revisions 55–58; see the implementation
+record). Do this before any WAF rule is switched to Block.
 
-The ALB's security group allows `0.0.0.0/0` on ports 80 and 443, and
-`knowledge.uchicago.edu` loads if you connect straight to the ALB (tested on
-27 November 2026 with `curl --connect-to`). Its DNS name is in this public
-repository. Anyone using it skips CloudFront, which means skipping the WAF and
-paying ALB data-out rates. Requests that arrive directly also reach the app
-with a single `X-Forwarded-For` entry, so with `x_for: 2` they're recorded
-under the ALB's IP. Very little traffic goes this way today (no ALB data-out
-charge in October or November 2026), but once the WAF blocks, a published
-way around it will get used.
+Before this, the ALB's security group allowed `0.0.0.0/0` on ports 80 and 443,
+and `knowledge.uchicago.edu` loaded if you connected straight to the ALB. Its
+DNS name is in this public repository. Anyone using it skipped CloudFront, so
+they skipped the WAF and were billed at ALB data-out rates. Their requests also
+reached the app with a single `X-Forwarded-For` entry, so with `x_for: 2` they
+were recorded under the ALB's IP.
 
-Two layers, because each covers the other's gap:
+Now there are two layers, because each covers the other's gap:
 
-1. **Network: only CloudFront's addresses can connect.** Use the AWS-managed
-   prefix list `com.amazonaws.global.cloudfront.origin-facing` (`pl-b6a144df`
-   in us-east-2; AWS's own ID, not account-specific). It counts as ~55 rules
-   against the default quota of 60 inbound rules per security group, so only
-   **one** port fits. The ALB therefore becomes HTTPS-only. That's fine: the
-   distribution's origin protocol policy is `https-only`, and the HTTP-to-HTTPS
-   redirect for visitors already happens at CloudFront.
+1. **Network: only CloudFront's addresses can connect.** The ALB's managed
+   security group allows only the AWS-managed prefix list
+   `com.amazonaws.global.cloudfront.origin-facing` (`pl-b6a144df` in us-east-2;
+   AWS's own ID, not account-specific), on 443 only. The prefix list counts as
+   55 rules against the 60-rule security group quota, so only one port fits.
+   That's why the ALB is HTTPS-only: the distribution's origin protocol is
+   `https-only`, and CloudFront itself redirects visitors from HTTP.
 2. **A secret header: only *our* distribution is accepted.** The prefix list
    admits every CloudFront distribution, including one anybody could create
-   with our ALB as its origin. CloudFront adds a custom origin header with a
-   secret value; an ALB listener rule forwards to the app only when it's
-   present. Anything else gets the listener's default response (the controller
-   creates a fixed 404 when no default backend is set; step 3 checks this).
+   with our ALB as its origin. `E240LA3XOMZ4VT` sends a custom origin header,
+   `X-Origin-Verify`, with a secret value. The ALB forwards to the app only
+   when that header matches; anything else gets the listener's default
+   response, a fixed 404.
 
-The ALB is managed by the AWS Load Balancer Controller (v3.2.1) from Ingress
-annotations. Its security group (`k8s-invenio-invenio-…`) would be reverted
-if edited by hand, so every change goes through the Helm values. The secret
-goes in `values-uchicago-private.yaml` (gitignored), never in this repo.
+**Where the secret lives.** The source of truth is the Kubernetes Secret
+`invenio/invenio-origin-verify` (key `header-value`; one value per line). It
+also has to be in the CloudFront distribution's origin config. The chart reads
+it with `lookup` (`ingress.originVerify.secretName` in `values-uchicago.yaml`;
+template `charts/invenio/templates/ingress.yaml`) and renders the
+`alb.ingress.kubernetes.io/conditions.invenio-web` annotation. The AWS Load
+Balancer Controller can only take condition values from annotations, so the
+value is necessarily visible in plain text on the Ingress, in Helm's release
+record, on the ALB listener rule and in the CloudFront config. Keeping one
+source of truth means nobody needs a copy in their own values file. A deploy
+from a copy without it would silently drop the check; one with a stale value
+would return 404 for everything.
 
-**Order matters.** Each step is harmless on its own, and `knowledge.uchicago.edu`
-keeps working throughout as long as they're done in this order.
+If the Secret is missing, the chart **fails** rather than render the Ingress
+without the condition. As a result `helm template` (no cluster access) fails
+for this release. Use `--dry-run=server`, as the upgrade procedure already
+requires.
+
+**Rotating the secret** (no downtime):
+
+1. Put the new value **and** the old one in the Secret, one per line, and deploy.
+   The ALB then accepts either.
+2. Change the CloudFront custom origin header to the new value and wait for
+   `distribution-deployed`.
+3. Remove the old value from the Secret and deploy again.
 
 ```bash
-export AWS_PROFILE=<your-profile>
-SECRET=$(openssl rand -hex 32)   # keep it: it goes in the private values file too
+# How it was set up (for reference / disaster recovery)
+umask 077; openssl rand -hex 32 | tr -d '\n' > /tmp/ov
+kubectl -n invenio create secret generic invenio-origin-verify --from-file=header-value=/tmp/ov
+kubectl -n invenio label secret invenio-origin-verify project=chicago-invenio app.kubernetes.io/part-of=invenio
 
-# 1. CloudFront sends the header (the ALB ignores it for now)
 aws cloudfront get-distribution-config --id E240LA3XOMZ4VT --output json > /tmp/main.json
-jq --arg s "$SECRET" '.DistributionConfig | .Origins.Items[0].CustomHeaders =
+jq --rawfile s /tmp/ov '.DistributionConfig | .Origins.Items[0].CustomHeaders =
   {"Quantity":1,"Items":[{"HeaderName":"X-Origin-Verify","HeaderValue":$s}]}' /tmp/main.json > /tmp/main-new.json
-diff <(jq -S .DistributionConfig /tmp/main.json) <(jq -S . /tmp/main-new.json)   # only CustomHeaders should differ
 aws cloudfront update-distribution --id E240LA3XOMZ4VT --if-match $(jq -r .ETag /tmp/main.json) \
-  --distribution-config file:///tmp/main-new.json --output json --query Distribution.Status
-aws cloudfront wait distribution-deployed --id E240LA3XOMZ4VT
-curl -s -o /dev/null -w '%{http_code}\n' https://knowledge.uchicago.edu/ping   # 200
+  --distribution-config file:///tmp/main-new.json
+shred -u /tmp/ov /tmp/main-new.json
 ```
 
-2. **The ALB requires the header.** In `values-uchicago-private.yaml` (the
-   condition is keyed by the backend service name, `invenio-web`):
+**The order it was done in**, keeping `knowledge.uchicago.edu` up throughout.
+Each step was checked with a 5-second probe, set to run `helm rollback`
+automatically after 3 failures; none were needed:
 
-   ```yaml
-   ingress:
-     annotations:
-       alb.ingress.kubernetes.io/conditions.invenio-web: >-
-         [{"field":"http-header","httpHeaderConfig":{"httpHeaderName":"X-Origin-Verify","values":["<SECRET>"]}}]
-   ```
+| Step | Change | Check |
+|---|---|---|
+| 1 | CloudFront sends `X-Origin-Verify` (the ALB ignores it) | Probe 200; the uwsgi request size grew by exactly the header's size |
+| 2 | Ingress condition (revision 55; moved to the Secret `lookup` in revision 56) | Through CloudFront 200; direct to the ALB 404, also with a wrong value |
+| 3a | `listen-ports` HTTPS only, `ssl-redirect` removed (revision 56) | One listener (443); security group 443 only |
+| 3b | `security-group-prefix-lists: pl-b6a144df` **plus** explicit `inbound-cidrs: 0.0.0.0/0` (revision 57) | Security group has both on 443, so CloudFront was allowed before anything was taken away |
+| 3c | `inbound-cidrs` removed (revision 58) | Security group: only the prefix list; direct to the ALB doesn't connect; target health all healthy |
 
-   Deploy with Helm. As always, diff `--dry-run=server` against
-   `helm get manifest invenio` first; the release can differ from the repo. The
-   only change should be this annotation on the Ingress. Then check:
+Checks to re-run at any time:
 
-   ```bash
-   ALB=k8s-invenio-invenio-045be042be-95786982.us-east-2.elb.amazonaws.com
-   curl -s -o /dev/null -w 'via CloudFront: %{http_code}\n' https://knowledge.uchicago.edu/ping            # 200
-   curl -s -o /dev/null -w 'direct to ALB: %{http_code}\n' \
-     --connect-to knowledge.uchicago.edu:443:$ALB:443 https://knowledge.uchicago.edu/ping                  # 404
-   ```
+```bash
+ALB=k8s-invenio-invenio-045be042be-95786982.us-east-2.elb.amazonaws.com
+curl -s -o /dev/null -w '%{http_code}\n' https://knowledge.uchicago.edu/ping       # 200
+curl -s -o /dev/null -w '%{http_code}\n' -m 10 \
+  --connect-to knowledge.uchicago.edu:443:$ALB:443 https://knowledge.uchicago.edu/ping   # 000 (no connection)
+aws ec2 describe-security-groups --region us-east-2 --filters Name=group-name,Values='k8s-invenio-invenio-*' \
+  --query 'SecurityGroups[].IpPermissions[].{port:FromPort,cidr:IpRanges[].CidrIp,pl:PrefixListIds[].PrefixListId}'
+```
 
-   If the direct request still returns 200, look at the listener rules
-   (`aws elbv2 describe-rules --listener-arn …`). The host rule must now carry
-   the header condition.
+**Unaffected:** ALB health checks (the ALB connects to the pods directly), the
+web pods' own probes, and the `uchicago.cottagelabs.com` redirect (it never
+reaches the ALB). The Ingress rule for `uchicago.cottagelabs.com` (via
+`ingress.extraHosts`) and its `INVENIO_TRUSTED_HOSTS` entry can be removed;
+they no longer receive traffic.
 
-3. **Only CloudFront can connect, HTTPS only.** In `values-uchicago.yaml`:
-
-   ```yaml
-   ingress:
-     annotations:
-       alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
-       alb.ingress.kubernetes.io/security-group-prefix-lists: pl-b6a144df
-       # remove alb.ingress.kubernetes.io/ssl-redirect (there's no HTTP listener any more)
-   ```
-
-   Deploy with Helm (same diff check first), then confirm that the managed
-   security group has **only** the prefix list on 443, and no `0.0.0.0/0` or
-   `::/0`. The controller docs say the `inbound-cidrs` defaults are dropped when
-   prefix lists are set, but check it rather than trusting that:
-
-   ```bash
-   aws ec2 describe-security-groups --region us-east-2 \
-     --filters Name=group-name,Values='k8s-invenio-invenio-*' \
-     --query 'SecurityGroups[].IpPermissions[].{port:FromPort,cidr:IpRanges[].CidrIp,v6:Ipv6Ranges[].CidrIpv6,pl:PrefixListIds[].PrefixListId}'
-   curl -s -o /dev/null -w '%{http_code}\n' https://knowledge.uchicago.edu/ping   # 200
-   curl -s -o /dev/null -w '%{http_code}\n' -m 10 \
-     --connect-to knowledge.uchicago.edu:443:$ALB:443 https://knowledge.uchicago.edu/ping   # 000 (timeout)
-   ```
-
-   If the rollout fails with a rule-quota error, the security group is still
-   trying to hold both ports: check that the HTTP listener is gone.
-
-Also re-run a test upload, a login and a file download through CloudFront.
-
-**Unaffected:** ALB health checks (the ALB connects to the pods directly; the
-pods' security group isn't changed), the web pods' own `/ping` probe
-(in-pod), and the `uchicago.cottagelabs.com` redirect (it never reaches the
-ALB). The Ingress rule for `uchicago.cottagelabs.com` and its
-`INVENIO_TRUSTED_HOSTS` entry can be removed at the same time.
-
-**Rotating the secret.** CloudFront allows only one value per header, but an
-ALB condition accepts several. Add the new value to the condition's `values`
-and deploy, switch CloudFront to the new value, then remove the old one.
-
-**Rollback**, in reverse order: restore the HTTP listener and `ssl-redirect`,
-and remove `security-group-prefix-lists`. Then remove the condition
-annotation. Then remove the CloudFront header. Rolling back step 2 or 3
-without step 1 is harmless.
+**Rollback**, in reverse order. Restore `HTTP: 80` in `listen-ports` and the
+`ssl-redirect` annotation, and replace `security-group-prefix-lists` with
+nothing (the controller then reopens `0.0.0.0/0`). Then set
+`ingress.originVerify.secretName: ""`. Then remove the CloudFront header.
+Rolling back the ALB side without removing the CloudFront header is harmless.
 
 **Checks after the change** (a week later):
 
@@ -772,6 +826,31 @@ Remove the claim, PV and storage class first, then the
 
 ---
 
+## Unused NAT gateway
+
+**Status: proposed (27 November 2026).**
+
+eksctl created a NAT gateway (`nat-09bb14bfff348e27c`) for the cluster's
+private subnets. Nothing uses it:
+
+- The worker nodes are in the **public** subnets (default route to the
+  internet gateway) and have public IPs.
+- The private subnets hold only things that don't make outbound internet
+  connections: the EFS mount targets, the EKS control-plane interfaces, RDS and
+  ElastiCache.
+- CloudWatch `AWS/NATGateway` `BytesOutToDestination` has been **0** every
+  month since August 2026.
+
+It costs ~$33/month in hours plus ~$3.65/month for its public IP. To remove it:
+delete the default route (`0.0.0.0/0 → nat-…`) from the private subnets' route
+tables, delete the NAT gateway, then release its Elastic IP. The NAT is part of
+eksctl's CloudFormation stack, so check first how eksctl handles it
+(`vpc.nat.gateway: Disable` in `cluster.yaml`), so that a later
+`eksctl` operation doesn't recreate it. If nodes are ever moved into the
+private subnets, they'll need a NAT gateway again.
+
+---
+
 ## Compute Savings Plan (not pursued)
 
 The three t3.xlarge nodes (~$370/month) run on-demand, with no Savings Plan
@@ -791,13 +870,20 @@ shares it.
 | 25 Sep 2026 | Web `startupProbe.failureThreshold` 5 → 20 (Helm revision 48); see [maintenance/upgrades.md](../maintenance/upgrades.md#web-pod-startup-time). |
 | 27 Nov 2026 | Pro plan refused (multiple root domains). DNS test: temporary Route 53 alias `alias-test.uchicago.cottagelabs.com` → `dfiqzt5vs9rwd.cloudfront.net` created (change `C08088833EBR50A4JYA85`), resolved and served `knowledge.uchicago.edu`; deleted (change `C011940017U2I2NLE5FZV`). Zone left as before. |
 | 27 Nov 2026 | Root-domain split for the Pro plan. CloudFront Function `chicago-invenio-redirect-to-knowledge` created and published (tested on DEVELOPMENT: 301 with path and query intact, 308 for POST). Redirect distribution `EVOIYNKF3SEPB` (`d2jftwg9qifi9x.cloudfront.net`, tagged `project=chicago-invenio`) created. `uchicago.cottagelabs.com` removed from `E240LA3XOMZ4VT` (deployed 10:56:04 UTC), then added to `EVOIYNKF3SEPB` (deployed 10:57:18 UTC). A 5-second probe throughout showed `knowledge.uchicago.edu` 200 on all 29 checks; `uchicago.cottagelabs.com` was unreachable for about 80 s between the two deploys, then 301. No DNS changes. Verified afterwards: home, search, API, OAI-PMH 200 on `knowledge.uchicago.edu`; `uchicago.cottagelabs.com` 301 (GET, HTTP and HTTPS) and 308 (POST) to the same path on `knowledge.uchicago.edu`. |
+| 27 Nov 2026 | Pro plan subscribed in the console (~12:31 UTC). It created and attached web ACL `CreatedByCloudFront-8411d104` (IP reputation, Common rule set, Known Bad Inputs, all Count) and changed the price class to All. We then tagged the ACL `project=chicago-invenio`, created IP set `uchicago-campus` (128.135.0.0/16, 205.208.0.0/17), and appended `rate-limit-per-ip`, `impossible-search-params` and `aws-anonymous-and-hosting-ips`, all Count (capacity 925 → 1062; on-source DDoS setting kept). Logging of every request to `aws-waf-logs-chicago-invenio` (us-east-1, 90-day retention, cookie and authorization redacted) started; first events arrived within 30 s, with user-agents. `knowledge.uchicago.edu` returned 200 throughout. |
+| 27 Nov 2026 | Tagged the PVC volumes `project=chicago-invenio`: `vol-00102829355555391`, `vol-0b07f8aec51efb1ac`, `vol-05846b1a944dfcd2c` (OpenSearch masters 0–2, 20 GB each) and `vol-03b488bcb75eceb1f` (RabbitMQ, 10 GB). |
+| 27 Nov 2026 | Tests through CloudFront with the Pro plan's WAF attached (all rules Count), using a personal access token on a restricted draft (`e7b07-bt495`, deleted afterwards): 1 MB single upload and 150 MB multipart upload (3 × 50 MB parts, ~14 s each), both downloaded back with matching SHA-256; a 230 MB public file download; the restricted draft's file refused without a token (403); login page 200. The WAF logs show the Common rule set's `SizeRestrictions_BODY` matched every upload `PUT` with action `BLOCK`, overridden to Count by the rule group's setting. **This confirms that switching that group to Block would break uploads.** |
+| 27 Nov 2026 | ALB restriction, step 1: custom origin header `X-Origin-Verify` (64-hex secret, kept outside the repo) added to `E240LA3XOMZ4VT` (deployed 13:09:01 UTC; 15 probe checks all 200). Confirmed it reaches the origin: an identical request's uwsgi variables grew by exactly 88 bytes (20-character name + 64-character value + 4 bytes framing). |
+| 27 Nov 2026 | ALB restriction, step 2: Helm revision 55 (13:20:13 UTC) added `alb.ingress.kubernetes.io/conditions.invenio-web` (in `values-uchicago-private.yaml`). Dry-run diff against revision 54 showed only that annotation, **after** `values-uchicago.yaml`'s image tag was corrected from `b1f6b065…` (pushed 12 Oct) to the deployed `f1246395…` (pushed 20 Nov). The repo had been behind production, so a plain upgrade would have rolled the app back. The listener rules gained the header condition within 5 s; default action fixed 404. Through CloudFront 200; direct to the ALB 404 (also with a wrong header value). The probe, with automatic rollback armed, saw no failures. |
+| 27 Nov 2026 | The secret moved to Kubernetes Secret `invenio-origin-verify`, read by a chart `lookup` (`ingress.originVerify`), so it isn't in anyone's values file. Revision 56 (13:27:03 UTC) rendered an identical condition annotation and also made the ALB HTTPS-only (step 3a). |
+| 27 Nov 2026 | Step 3b, revision 57 (13:28:17 UTC): `security-group-prefix-lists: pl-b6a144df` plus a temporary `inbound-cidrs: 0.0.0.0/0`; security group showed both within 5 s. Step 3c, revision 58 (13:29:29 UTC): `inbound-cidrs` removed; security group = prefix list on 443 only. Direct connections to the ALB now fail; home, search, API and OAI 200 through CloudFront; ALB target health all healthy; no probe failures or rollbacks across revisions 56–58. |
 
 Follow-ups:
 
 - ~~Late October 2026: check the EFS IA figures.~~ Done in the
   [November 2026 review](#november-2026-review): EFS fell from $216 to ~$74/month.
-- Pending approval: [Pro plan and WAF](#moving-to-the-pro-plan-and-adding-a-waf),
-  [restrict the ALB to CloudFront](#before-blocking-anything-accept-traffic-only-from-cloudfront) (before any Block rule),
+- Pending approval: [unused NAT gateway](#unused-nat-gateway), [PVC storage class tags](#costs-the-tag-filter-misses),
+  WAF rules to Block (after reviewing a week of logs, from about 4 December 2026),
   [CloudWatch changes](#cloudwatch), [import bucket](#import-bucket).
 - About a month after the WAF starts blocking, re-run the
   [traffic analysis](../../scripts/traffic-analysis/README.md) and compare.

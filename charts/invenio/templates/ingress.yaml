@@ -1,12 +1,37 @@
 {{- if not (.Capabilities.APIVersions.Has "route.openshift.io/v1/Route") }}
 {{- if .Values.ingress.enabled }}
+{{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
+{{- /*
+  ingress.originVerify: require a secret header (set by CloudFront as a custom
+  origin header) on the AWS ALB's forwarding rules. The value(s) come from a
+  Kubernetes Secret, one per line, so the secret can be rotated by listing the
+  new and old values together. lookup only works on a real install/upgrade or
+  `--dry-run=server`; anywhere else this fails rather than render the Ingress
+  without the condition.
+*/}}
+{{- with .Values.ingress.originVerify }}
+{{- if .secretName }}
+{{- $secret := lookup "v1" "Secret" $.Release.Namespace .secretName | default dict }}
+{{- $key := .secretKey | default "header-value" }}
+{{- $raw := get ($secret.data | default dict) $key }}
+{{- if not $raw }}
+{{- fail (printf "ingress.originVerify: key %q not found in Secret %s/%s (lookup needs a real install/upgrade or --dry-run=server)" $key $.Release.Namespace .secretName) }}
+{{- end }}
+{{- $values := list }}
+{{- range splitList "\n" (b64dec $raw) }}
+{{- if trim . }}{{- $values = append $values (trim .) }}{{- end }}
+{{- end }}
+{{- $condition := list (dict "field" "http-header" "httpHeaderConfig" (dict "httpHeaderName" (.headerName | default "X-Origin-Verify") "values" $values)) }}
+{{- $_ := set $annotations (printf "alb.ingress.kubernetes.io/conditions.%s-web" (include "invenio.fullname" $)) ($condition | toJson) }}
+{{- end }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ include "invenio.fullname" . }}
-  {{- if .Values.ingress.annotations }}
+  {{- if $annotations }}
   annotations:
-    {{- .Values.ingress.annotations | toYaml | nindent 4}}
+    {{- $annotations | toYaml | nindent 4}}
   {{- end }}
   labels:
     {{- include "invenio.labels" . | nindent 4 }}

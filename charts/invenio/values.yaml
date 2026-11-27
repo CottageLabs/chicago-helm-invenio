@@ -70,6 +70,18 @@ ingress:
   ## @param ingress.extraHosts Additional hostnames to route to the same web backend.
   ##
   extraHosts: []
+  ## AWS ALB only: forward to the web service only when a secret header is
+  ## present (e.g. a CloudFront custom origin header). The value(s) are read
+  ## from an existing Secret, one per line, and rendered as an
+  ## alb.ingress.kubernetes.io/conditions.<fullname>-web annotation.
+  ## @param ingress.originVerify.secretName Secret holding the header value(s); empty disables
+  ## @param ingress.originVerify.secretKey Key in the Secret
+  ## @param ingress.originVerify.headerName Header the ALB requires
+  ##
+  originVerify:
+    secretName: ""
+    secretKey: header-value
+    headerName: X-Origin-Verify
 
 ## Openshift Route object
 ## @param route.annotations Annotations to be added to the Route

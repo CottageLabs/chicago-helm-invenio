@@ -72,7 +72,16 @@ diff -u /tmp/deployed.yaml /tmp/new.yaml
 Use `--dry-run=server`: `Secret/invenio` uses `lookup` to keep its existing
 values, and a client-side dry run (or `helm template`) can't see the cluster,
 so it shows every app secret regenerating when a real upgrade wouldn't change
-them.
+them. The Ingress also uses `lookup`: it reads the CloudFront origin header
+value from Secret `invenio-origin-verify` (`ingress.originVerify`), and
+rendering **fails** without cluster access rather than produce an Ingress
+without the header check. See
+[aws-cost-reductions.md](../setup/aws-cost-reductions.md#before-blocking-anything-accept-traffic-only-from-cloudfront).
+
+**Check the image tag first.** On 27 November 2026 the deployed release
+(revision 54, 20 November) ran image `f1246395…` while `values-uchicago.yaml`
+still said `b1f6b065…` (12 October). An upgrade from the repo would have rolled
+the app back. If you deploy a new image, commit its tag in the same change.
 
 Any change to the OpenSearch StatefulSet (including its ConfigMap, via the
 `configchecksum` annotation) restarts all three OpenSearch nodes one at a

@@ -168,6 +168,12 @@ as multipart: initialise the file with
 the file's `commit` link. (A single `PUT` to `…/content` of a multipart file
 is rejected.)
 
+The init response's `entries` lists *every* file on the draft, so select the
+new one by `key`; each part's URL is under `links.parts[].url`, numbered by
+`part`. Committing a multipart file whose parts were never uploaded still
+succeeds and leaves a "completed" file of zeros of the declared size, so
+always compare a checksum after downloading.
+
 To test logging in and uploading in a browser, temporarily point the hostname
 at CloudFront on your own machine: look up one of the distribution's IPs
 (`dig +short ${CF}`) and add `<ip> knowledge.uchicago.edu` to your hosts file.
