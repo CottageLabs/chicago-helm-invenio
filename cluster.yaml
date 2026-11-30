@@ -44,6 +44,11 @@ iam:
 
 addons:
   - name: aws-ebs-csi-driver
+    # Tag every EBS volume the driver creates (PVCs), so they count under the
+    # project cost-allocation tag. Applied 30 Nov 2026 with `aws eks update-addon`;
+    # see docs/setup/aws-cost-reductions.md#costs-the-tag-filter-misses.
+    configurationValues: |-
+      {"controller":{"extraVolumeTags":{"project":"chicago-invenio"}}}
   - name: coredns
   - name: kube-proxy
   - name: vpc-cni

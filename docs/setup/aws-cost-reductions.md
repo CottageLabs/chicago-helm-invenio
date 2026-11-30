@@ -31,13 +31,14 @@ them out. Checked 27 November 2026 (Cost Explorer, `project` tag absent):
 | CloudWatch (us-east-2): Container Insights, logs, alarms | $135–195 | CloudWatch usage isn't allocated by resource tag. See [CloudWatch](#cloudwatch). |
 | AWS X-Ray (us-east-2) | $17–34 in Sep–Oct, $0 since 10 Nov | Application Signals traces; stopped by the 9 Nov 2026 monitoring change |
 | Public IPv4 addresses (VPC, us-east-2) | ~$15 | 3 node IPs and 3 ALB IPs (the NAT gateway's IP until 27 Nov 2026), at $0.005/hour each. Not taggable for cost allocation. |
-| EBS volumes for the OpenSearch and RabbitMQ PVCs | ~$5.50 | Created by the EBS CSI driver without tags: the `gp3` storage class doesn't set any. Existing volumes tagged 27 Nov 2026, so from 28 Nov these are counted by the tag filter; new volumes still need the storage class fix (below). |
+| ~~EBS volumes for the OpenSearch and RabbitMQ PVCs~~ | ~$5.50 | **Fixed:** existing volumes tagged 27 Nov 2026; the EBS CSI driver tags new ones since 30 Nov 2026 (below) |
 | RDS backup storage beyond the free allowance | ~$2 | Not allocated by tag |
 | Route 53 hosted zone `uchicago.cottagelabs.com` | ~$0.60 | Not allocated by tag |
 
 CloudFront (including the redirect distribution), WAF and AWS Backup **are**
-tagged. Check the CloudFront Pro plan's $15 fee and the WAF log group's
-storage (us-east-1) once they appear on the bill (first expected December 2026).
+tagged. Checked 30 Nov 2026: the Pro plan fee (service "CloudFront Flat-Rate Plans",
+usage type `Global-CloudFrontPlan-Pro`) **is** tagged; WAF costs $0 under Pro; WAF
+log storage in us-east-1 is negligible (~1 GB after 3 days).
 
 Everything untagged in **us-east-2** is this project's, except the small
 `cl-passbolt` S3 bucket. The other project's untagged costs are in EU regions
@@ -53,22 +54,30 @@ AWS_PROFILE=<your-profile> aws ce get-cost-and-usage --time-period Start=2026-11
            {"Dimensions":{"Key":"SERVICE","Values":["Amazon Route 53"]}}]}]}'
 ```
 
-**Fixing the PVC volume tags.** The four existing volumes were tagged on
-27 November 2026. Still proposed: make the storage class tag future ones. The EBS CSI driver supports
-`tagSpecification_N` parameters, but StorageClass parameters can't be changed
-in place, so the class has to be deleted and recreated. Existing PVs keep
-working, because a class is only read when a volume is provisioned.
+**PVC volume tags (fixed).** Volumes created by the EBS CSI driver for
+Kubernetes PersistentVolumeClaims were untagged. The four existing ones
+(OpenSearch masters 0–2, RabbitMQ) were tagged by hand on 27 November 2026. On
+30 November 2026 the driver itself was set to tag every volume it creates,
+through the EBS CSI add-on's `controller.extraVolumeTags`. That avoids
+recreating the default `gp3` StorageClass (whose parameters can't be edited)
+and covers any future StorageClass too. The add-on had no custom configuration
+before, so this only rolled the driver's controller pods. Existing mounted
+volumes and the site weren't affected. It's also declared in `cluster.yaml`.
 
 ```bash
-# Existing volumes (PVCs: OpenSearch masters 0-2, RabbitMQ)
+# Driver-wide tag for new volumes
+AWS_PROFILE=<your-profile> aws eks update-addon --region us-east-2 --cluster-name chicago-invenio \
+  --addon-name aws-ebs-csi-driver --resolve-conflicts PRESERVE \
+  --configuration-values '{"controller":{"extraVolumeTags":{"project":"chicago-invenio"}}}'
+
+# Any existing PVC volumes still missing the tag
 AWS_PROFILE=<your-profile> aws ec2 create-tags --region us-east-2 --tags Key=project,Value=chicago-invenio \
   --resources $(AWS_PROFILE=<your-profile> aws ec2 describe-volumes --region us-east-2 \
      --output text --query 'Volumes[?Tags[?Key==`kubernetes.io/created-for/pvc/name`] && !(Tags[?Key==`project`])].VolumeId')
 ```
 
-In `k8s/storageclasses.yaml`, add `tagSpecification_1: "project=chicago-invenio"`
-under the `gp3` class's `parameters`. Then
-`kubectl delete storageclass gp3 && kubectl apply -f k8s/storageclasses.yaml`.
+Tested with a throwaway 1 GiB claim in a temporary namespace: the new volume
+carried `project=chicago-invenio`, and it was deleted with the namespace.
 
 ## November 2026 review
 
@@ -107,11 +116,11 @@ distribution has no web ACL.
 | [EFS Infrequent Access tiering](#efs-infrequent-access-tiering) | Done, 25 Sep 2026 | Measured: $216 → ~$74/month (estimate was $45–70) |
 | [Correct visitor IP addresses](#correct-visitor-ip-addresses) | Done, 25 Sep 2026 | None directly; fixes rate limiting and stats, and is needed before CloudFront |
 | [CloudFront in front of the ALB](#cloudfront) | Done, 25 Sep 2026 (pay-as-you-go) | ALB: $204 → ~$60/month, but CloudFront ~$300/month at November's traffic |
-| [Pro plan and WAF](#moving-to-the-pro-plan-and-adding-a-waf) | Root-domain split done 27 Nov 2026; Pro subscription and WAF next | ~$285/month at November's traffic (CloudFront ~$300 → $15) |
-| [CloudWatch: Container Insights metrics off (logs kept), replacement alarms, log retention](#cloudwatch) | Done 27 Nov 2026 | ~$125/month (confirm on the bill from 28 Nov) |
+| [Pro plan and WAF](#moving-to-the-pro-plan-and-adding-a-waf) | Done 27 Nov 2026 (WAF rules in Count) | Confirmed: CloudFront per-GB charges $0 from 28 Nov; $15/month fee, billed as "CloudFront Flat-Rate Plans" and tagged `project=chicago-invenio`. At late-November traffic, pay-as-you-go would have been ~$460/month. | ~$285/month at November's traffic (CloudFront ~$300 → $15) |
+| [CloudWatch: Container Insights metrics off (logs kept), replacement alarms, log retention](#cloudwatch) | Done 27 Nov 2026 | Confirmed: $4.50/day → $0.25/day (~$128/month) |
 | [Delete the import S3 bucket](#import-bucket) | **Proposed, awaiting decision** | ~$9/month |
 | [Remove the unused NAT gateway](#unused-nat-gateway) | Done 27 Nov 2026 | ~$36/month |
-| [Tag the PVC volumes](#costs-the-tag-filter-misses) | Existing volumes done 27 Nov 2026; storage class change proposed | None; makes ~$5.50/month visible to the tag filter |
+| [Tag the PVC volumes](#costs-the-tag-filter-misses) | Done: existing volumes 27 Nov 2026; new volumes via the EBS CSI add-on's `extraVolumeTags` 30 Nov 2026 | None; makes ~$5.50/month visible to the tag filter |
 | [Compute Savings Plan](#compute-savings-plan-not-pursued) | Not pursued | ~25–30% of EC2 on-demand spend |
 
 ---
@@ -975,14 +984,16 @@ shares it.
 | 27 Nov 2026 | Step 3b, revision 57 (13:28:17 UTC): `security-group-prefix-lists: pl-b6a144df` plus a temporary `inbound-cidrs: 0.0.0.0/0`; security group showed both within 5 s. Step 3c, revision 58 (13:29:29 UTC): `inbound-cidrs` removed; security group = prefix list on 443 only. Direct connections to the ALB now fail; home, search, API and OAI 200 through CloudFront; ALB target health all healthy; no probe failures or rollbacks across revisions 56–58. |
 | 27 Nov 2026 | CloudWatch: created alarms `chicago-invenio-nodes-in-service` (ASG `GroupInServiceInstances` < 3 for 5 min) and `chicago-invenio-container-starts` (metric filter on application logs → `ChicagoInvenio/ContainerStarts`, > 12 in 15 min); both `OK` before anything was removed. 14:41 UTC: add-on `amazon-cloudwatch-observability` updated to turn off Container Insights and Application Signals (previous config: `{"manager":{"applicationSignals":{"autoMonitor":{"monitorAllServices":false}}}}`). The agent then crash-looped on an empty config, so at 14:43 UTC it was set to `{"mode":"deployment","replicas":0}`. Fluent Bit 3/3, application logs still arriving, no `OTEL_*` on web pods, `kubectl top` and the HPA working, site 200 throughout. Deleted alarms `chicago-invenio-node-failure` and `chicago-invenio-pod-crashlooping`. Log retention set: application 180 days, performance/dataplane/host/service-events 30, application-signals 7. |
 | 27 Nov 2026 | NAT gateway `nat-09bb14bfff348e27c` removed via CloudFormation change set `remove-unused-nat-gateway` on `eksctl-chicago-invenio-cluster` (15:27:03–15:28:38 UTC). It removed the 3 private routes, the NAT gateway and EIP `eipalloc-0869ad08dde43250d`; `FeatureNATMode` output set to `Disable`. 18 probe checks all 200. Afterwards: cluster ACTIVE, 3 nodes Ready, all pods Running, celery ping, DB and Redis checks from a worker OK, all alarms OK; private route tables have only the local route. `cluster.yaml` updated with `vpc.nat.gateway: Disable`. |
+| 30 Nov 2026 | Results checked in Cost Explorer. CloudWatch $4.50/day → $0.25/day from 28 Nov. CloudFront per-GB $16–18/day → $0 from 28 Nov (Pro fee $1.74 prorated for November, tagged). `EC2 - Other` down ~$33/month (NAT gateway hours). Daily total (tagged + untagged us-east-2 + Route 53): ~$46/day for 20–26 Nov → ~$19–25/day on 28–29 Nov; allowing for billing lag on the latest day and weekly backup timing, the run rate is ~$755/month. CloudFront traffic 23–29 Nov: ~11.8M requests and 5.1 TB/month projected. |
+| 30 Nov 2026 | EBS CSI driver add-on (`aws-ebs-csi-driver` v1.58.0) configured with `controller.extraVolumeTags: {project: chicago-invenio}` (active 10:41:30 UTC; controller pods rolled, now running with `--extra-tags=project=chicago-invenio`; site 200). Verified with a throwaway PVC: the new volume was tagged; the test namespace, PVC and volume were deleted afterwards. |
 
 Follow-ups:
 
 - ~~Late October 2026: check the EFS IA figures.~~ Done in the
   [November 2026 review](#november-2026-review): EFS fell from $216 to ~$74/month.
-- 28–29 Nov 2026: confirm `CW:ObservationUsage` has dropped to ~$0 in the daily CloudWatch cost.
-- Pending approval: [PVC storage class tags](#costs-the-tag-filter-misses),
-  WAF rules to Block (after reviewing a week of logs, from about 4 December 2026),
-  [CloudWatch changes](#cloudwatch), [import bucket](#import-bucket).
+- ~~28–29 Nov 2026: confirm `CW:ObservationUsage` has dropped.~~ Confirmed 30 Nov: CloudWatch $4.50/day → $0.25/day from 28 Nov (~$135 → ~$8/month).
+- CloudFront requests are running at ~11.8M/month against Pro's 10M allowance (23–29 Nov). WAF-blocked requests don't count, so the Block decision after the ~4 Dec log review also keeps us inside it.
+- Pending: WAF rules to Block (after reviewing a week of logs, from about 4 December 2026);
+  decision on the [import bucket](#import-bucket) (and the stray `default/import-data-s3` PVC).
 - About a month after the WAF starts blocking, re-run the
   [traffic analysis](../../scripts/traffic-analysis/README.md) and compare.
