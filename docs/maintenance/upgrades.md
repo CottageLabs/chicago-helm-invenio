@@ -144,10 +144,14 @@ kubectl -n invenio logs <pod> -c web --previous | grep 'ready in'
 ### 6. Run a smoke test
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}" https://uchicago.cottagelabs.com
+curl -s -o /dev/null -w "%{http_code}" https://knowledge.uchicago.edu
 ```
 
-Expected: `200`. If the site returns an error, roll back:
+Expected: `200`. Don't test `uchicago.cottagelabs.com`: since November 2026 it's
+served by a separate CloudFront distribution that returns a `301` redirect
+without reaching the app (see
+[aws-cloudfront.md](../setup/aws-cloudfront.md)). If the site returns an
+error, roll back:
 
 ```bash
 helm rollback invenio -n invenio
