@@ -1,0 +1,38 @@
+{
+  "agent": {
+    "region": "us-east-2"
+  },
+  "logs": {
+    "metrics_collected": {
+      "prometheus": {
+        "cluster_name": "chicago-invenio",
+        "log_group_name": "/aws/containerinsights/chicago-invenio/prometheus",
+        "prometheus_config_path": "/etc/prometheusconfig/prometheus.yaml",
+        "emf_processor": {
+          "metric_namespace": "ChicagoInvenio/Cluster",
+          "metric_declaration": [
+            {
+              "source_labels": ["job"],
+              "label_matcher": "^kube-state-metrics$",
+              "dimensions": [["ClusterName"]],
+              "metric_selectors": ["^kube_node_status_condition$", "^kube_pod_status_phase$"]
+            },
+            {
+              "source_labels": ["job"],
+              "label_matcher": "^kubelet-resource$",
+              "dimensions": [["ClusterName"]],
+              "metric_selectors": ["^node_memory_working_set_bytes$"]
+            },
+            {
+              "source_labels": ["job", "container"],
+              "label_matcher": "^kubelet-resource;(web|worker|opensearch)$",
+              "dimensions": [["ClusterName", "container"]],
+              "metric_selectors": ["^container_memory_working_set_bytes$"]
+            }
+          ]
+        }
+      }
+    },
+    "force_flush_interval": 5
+  }
+}

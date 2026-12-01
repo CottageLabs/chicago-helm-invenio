@@ -8,7 +8,7 @@ global:
 ## ECR registry and certificate ARN are in values-uchicago-private.yaml (gitignored).
 image:
   repository: chicago-invenio
-  tag: "f1246395d9927a4df47ad23a9236861edd499d6c"
+  tag: "557bd67136940dbb8c7e64c2d017e6b52c6605e1"
   pullPolicy: Always
 
 ingress:
@@ -84,11 +84,17 @@ invenio:
   ## what let individual web pods grow past their 4Gi request (to 5.5-7.3Gi observed)
   ## until the node evicted them under memory pressure.
   ## reload-on-rss: graceful, worker finishes its current request first.
-  ## evil-reload-on-rss: set higher, as a hard backstop closer to the 8Gi container
-  ## limit -- only kicks in if a worker somehow blows past the graceful threshold too.
+  ## evil-reload-on-rss: hard backstop if a worker blows past the graceful threshold.
+  ## These are PER WORKER, and there are 4 workers (web.uwsgi.processes), so
+  ## 4 x evil-reload-on-rss must stay below the web container's memory limit (6Gi).
+  ## Until 1 Dec 2026 they were 2048/3072 (written for an 8Gi limit): 4 workers could
+  ## reach ~8-12 GB, so the 6Gi limit was hit first and the kernel killed the whole
+  ## container, and three web pods on one 16 GB node ran it out of memory (node
+  ## NotReady). Steady state is ~1-1.2 GB per worker (pods at 4.1-4.9 GiB), so
+  ## 1280/1536 recycles only workers that grow well past that.
   uwsgiExtraConfig:
-    reload-on-rss: 2048
-    evil-reload-on-rss: 3072
+    reload-on-rss: 1280
+    evil-reload-on-rss: 1536
 
 persistence:
   enabled: true

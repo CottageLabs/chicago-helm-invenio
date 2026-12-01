@@ -348,6 +348,212 @@ aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-alb-latency-p95 \
 
 If the HPA minimum changes, change the healthy-targets threshold to match.
 
+### 6. Cluster health metrics (proposed, December 2026)
+
+**Status: proposal, not applied.** Steps 6.1–6.5 change the cluster and the
+AWS account. Run them only once approved.
+
+#### Why
+
+On 1 December 2026 node `ip-192-168-85-134` ran out of memory. It had three
+web pods, each allowed 6 GiB, on a 16 GB node. Its kubelet stopped
+reporting at 16:13 UTC, after ~15 minutes at 99% CPU. The EC2 instance stayed
+`running` and passed its status checks, so `chicago-invenio-nodes-in-service`
+stayed `OK`. Only `chicago-invenio-alb-healthy-targets` fired, which reports
+the effect (3 web pods) but not the cause. Turning Container Insights off on
+27 November had removed the three signals that would have shown the cause:
+node memory, nodes `NotReady` and pods `Pending`. We also had no history of
+web pod memory.
+
+#### Design
+
+There's no Prometheus server and no Container Insights. The CloudWatch
+agent from the existing add-on runs as **one** pod. It reads a handful of
+metrics in Prometheus format and publishes them as CloudWatch metrics
+(embedded metric format):
+
+| Source | Metric | CloudWatch metric (namespace `ChicagoInvenio/Cluster`) |
+|---|---|---|
+| kubelet `/metrics/resource`, every node, via the API server proxy (the agent's role already allows `nodes/proxy`) | `node_memory_working_set_bytes` | One metric, `ClusterName`. The alarm uses `Maximum`, i.e. the fullest node |
+| same | `container_memory_working_set_bytes`, namespace `invenio` | One metric per container name (`web`, `worker`, `opensearch`). `Maximum` = the largest pod |
+| kube-state-metrics (new, ~32 MiB, only nodes and pods, two metrics allowlisted) | `kube_node_status_condition{condition="Ready",status="true"}`: 1 per Ready node, 0 per NotReady node | One metric. `Minimum` < 1 means a node is NotReady |
+| same | `kube_pod_status_phase{namespace="invenio",phase="Pending"}`: 1 per Pending pod | One metric. `Maximum` ≥ 1 means a pod is Pending |
+
+Dropping the pod and node names from the CloudWatch dimensions keeps the
+metric count fixed as pods and nodes come and go. That churn is what made
+standard Container Insights expensive here. The full series, with pod and
+node names, still go to the log group, so Logs Insights can answer "which
+pod?" afterwards.
+
+Config files:
+
+- [`cloudwatch/cluster-health-agent.json`](cloudwatch/cluster-health-agent.json): agent config
+- [`cloudwatch/cluster-health-prometheus.json`](cloudwatch/cluster-health-prometheus.json): what to scrape; everything else is dropped at scrape time
+- [`cloudwatch/kube-state-metrics-values.yaml`](cloudwatch/kube-state-metrics-values.yaml)
+
+#### Cost
+
+| Item | Per month |
+|---|---|
+| 6 metrics (node condition, pod phase, node memory, 3 container memory) × $0.30 | $1.80 |
+| 4 alarms × $0.10 | $0.40 |
+| Log ingestion: ~35 series/minute × ~400 bytes ≈ 0.6 GB × $0.50 | ~$0.30 |
+| Log storage at 7 days' retention | < $0.05 |
+| **Total** | **~$2.50** |
+
+In-cluster: the agent (one pod, 200 MiB limit) and kube-state-metrics
+(128 MiB limit).
+
+#### Things to check while applying
+
+These are assumptions this design rests on that haven't been tested here:
+
+1. The add-on (v6.5.0) accepts `agent.config` and `agent.prometheus.config`.
+   Its configuration schema has both, and v8.0.1's schema keeps them, so a
+   later add-on upgrade shouldn't drop them. Before applying, also confirm
+   that the operator mounts the Prometheus config at the
+   `prometheus_config_path` in the agent config
+   (`/etc/prometheusconfig/prometheus.yaml`): look at the agent pod's volume
+   mounts.
+2. The agent adds a `ClusterName` label from `cluster_name`, which the metric
+   declarations use as a dimension. If it doesn't, no metrics appear
+   (the log group still fills). Change the dimension to `job` in that case.
+3. The agent uses the node role (`CloudWatchAgentServerPolicy` is attached,
+   and the launch template's metadata hop limit is 2), as Fluent Bit does.
+
+#### 6.1 Install kube-state-metrics
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update
+helm search repo prometheus-community/kube-state-metrics   # note the version; pin it below
+
+helm install kube-state-metrics prometheus-community/kube-state-metrics \
+  --kube-context chicago-invenio --namespace kube-system \
+  --version <version> \
+  --values docs/setup/cloudwatch/kube-state-metrics-values.yaml
+
+kubectl -n kube-system run ksm-check --rm -it --restart=Never --image=curlimages/curl -- \
+  -s kube-state-metrics.kube-system.svc:8080/metrics | grep -E '^kube_(node_status_condition|pod_status_phase)' | head
+```
+
+#### 6.2 Create the log group with retention
+
+```bash
+export AWS_PROFILE=<your-profile> AWS_DEFAULT_REGION=us-east-2
+aws logs create-log-group --log-group-name /aws/containerinsights/chicago-invenio/prometheus \
+  --tags project=chicago-invenio
+aws logs put-retention-policy --log-group-name /aws/containerinsights/chicago-invenio/prometheus \
+  --retention-in-days 7
+```
+
+#### 6.3 Turn the agent on with the new config
+
+This replaces `"agent":{"mode":"deployment","replicas":0}` and keeps the
+rest of the current configuration (Container Insights and Application Signals
+off):
+
+```bash
+CURRENT=$(aws eks describe-addon --cluster-name chicago-invenio \
+  --addon-name amazon-cloudwatch-observability --output json | jq -r '.addon.configurationValues')
+echo "$CURRENT" > /tmp/cwo-config-before.json     # for rollback
+
+NEW=$(jq -c \
+  --slurpfile agent docs/setup/cloudwatch/cluster-health-agent.json \
+  --slurpfile prom  docs/setup/cloudwatch/cluster-health-prometheus.json \
+  '.agent = {mode: "deployment", replicas: 1,
+             config: $agent[0],
+             prometheus: {config: $prom[0]},
+             resources: {requests: {cpu: "50m", memory: "128Mi"}, limits: {memory: "200Mi"}}}' \
+  <<< "$CURRENT")
+
+aws eks update-addon --cluster-name chicago-invenio \
+  --addon-name amazon-cloudwatch-observability \
+  --configuration-values "$NEW" --resolve-conflicts OVERWRITE
+
+aws eks describe-addon --cluster-name chicago-invenio --addon-name amazon-cloudwatch-observability \
+  --output json | jq '.addon | {status, configurationValues}'
+kubectl -n amazon-cloudwatch get pods -l app.kubernetes.io/name=cloudwatch-agent -w
+```
+
+Check after a few minutes:
+
+```bash
+kubectl -n amazon-cloudwatch logs deploy/cloudwatch-agent --tail=50 | grep -iE 'error|prometheus'
+aws logs tail /aws/containerinsights/chicago-invenio/prometheus --since 5m | head -5
+aws cloudwatch list-metrics --namespace ChicagoInvenio/Cluster --output json \
+  | jq -r '.Metrics[] | [.MetricName, (.Dimensions | map("\(.Name)=\(.Value)") | join(","))] | @tsv'
+```
+
+Expect 6 metrics. kube-state-metrics publishes a `Pending` series for every
+pod (value 0 unless it's Pending), so `kube_pod_status_phase` appears straight
+away. If a metric is missing but its series are in the log group, check the
+metric declaration (and the `ClusterName` point above).
+
+#### 6.4 Alarms
+
+Thresholds below are starting points. Recheck them after a week of data.
+
+| Alarm | Metric, statistic | Fires when |
+|---|---|---|
+| `chicago-invenio-node-not-ready` | `kube_node_status_condition`, Minimum | < 1 for 3 consecutive minutes. Missing data is **breaching**, so it also fires if the agent stops |
+| `chicago-invenio-pods-pending` | `kube_pod_status_phase`, Maximum | ≥ 1 for 10 consecutive minutes (a rollout's pods are Pending for seconds) |
+| `chicago-invenio-node-memory-high` | `node_memory_working_set_bytes`, Maximum | > 13.5 GiB (of 15.4 GiB) for 5 minutes |
+| `chicago-invenio-web-memory-high` | `container_memory_working_set_bytes` `container=web`, Maximum | > 5.5 GiB (limit 6 GiB) for 5 minutes. **Change it if the web memory limit or the uwsgi RSS limits change** |
+
+```bash
+TOPIC=arn:aws:sns:us-east-2:${AWS_ACCOUNT}:chicago-invenio-alerts
+NS=ChicagoInvenio/Cluster
+CL="Name=ClusterName,Value=chicago-invenio"
+common=(--period 60 --alarm-actions $TOPIC --ok-actions $TOPIC --tags Key=project,Value=chicago-invenio)
+
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-node-not-ready \
+  --namespace $NS --metric-name kube_node_status_condition --dimensions $CL \
+  --statistic Minimum --evaluation-periods 3 --datapoints-to-alarm 3 \
+  --threshold 1 --comparison-operator LessThanThreshold --treat-missing-data breaching "${common[@]}"
+
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-pods-pending \
+  --namespace $NS --metric-name kube_pod_status_phase --dimensions $CL \
+  --statistic Maximum --evaluation-periods 10 --datapoints-to-alarm 10 \
+  --threshold 1 --comparison-operator GreaterThanOrEqualToThreshold --treat-missing-data notBreaching "${common[@]}"
+
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-node-memory-high \
+  --namespace $NS --metric-name node_memory_working_set_bytes --dimensions $CL \
+  --statistic Maximum --evaluation-periods 5 --datapoints-to-alarm 5 \
+  --threshold 14495514624 --comparison-operator GreaterThanThreshold --treat-missing-data notBreaching "${common[@]}"
+
+aws cloudwatch put-metric-alarm --alarm-name chicago-invenio-web-memory-high \
+  --namespace $NS --metric-name container_memory_working_set_bytes --dimensions $CL Name=container,Value=web \
+  --statistic Maximum --evaluation-periods 5 --datapoints-to-alarm 5 \
+  --threshold 5905580032 --comparison-operator GreaterThanThreshold --treat-missing-data notBreaching "${common[@]}"
+```
+
+(13.5 GiB = 14495514624 bytes; 5.5 GiB = 5905580032 bytes.)
+
+#### 6.5 Afterwards
+
+- Add the four alarms to the "Changed 27 November" table at the top of
+  [Alerting](#alerting), and to the [cost doc](aws-cost-reductions.md#cloudwatch).
+- To see which pod or node triggered an alarm, query the log group:
+
+  ```
+  fields @timestamp, pod, container, container_memory_working_set_bytes
+  | filter job = "kubelet-resource" and container = "web"
+  | sort container_memory_working_set_bytes desc | limit 20
+  ```
+
+#### Rollback
+
+```bash
+aws eks update-addon --cluster-name chicago-invenio --addon-name amazon-cloudwatch-observability \
+  --configuration-values "$(cat /tmp/cwo-config-before.json)" --resolve-conflicts OVERWRITE
+helm uninstall kube-state-metrics --kube-context chicago-invenio -n kube-system
+aws cloudwatch delete-alarms --alarm-names chicago-invenio-node-not-ready chicago-invenio-pods-pending \
+  chicago-invenio-node-memory-high chicago-invenio-web-memory-high
+```
+
+The custom metrics stop costing anything once nothing is published to them.
+
 ### Verify
 
 ```bash

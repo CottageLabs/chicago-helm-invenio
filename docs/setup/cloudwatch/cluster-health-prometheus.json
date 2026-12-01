@@ -1,0 +1,52 @@
+{
+  "global": {
+    "scrape_interval": "1m",
+    "scrape_timeout": "10s"
+  },
+  "scrape_configs": [
+    {
+      "job_name": "kubelet-resource",
+      "scheme": "https",
+      "tls_config": {
+        "ca_file": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+      },
+      "bearer_token_file": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+      "kubernetes_sd_configs": [
+        { "role": "node" }
+      ],
+      "relabel_configs": [
+        {
+          "target_label": "__address__",
+          "replacement": "kubernetes.default.svc:443"
+        },
+        {
+          "source_labels": ["__meta_kubernetes_node_name"],
+          "target_label": "__metrics_path__",
+          "replacement": "/api/v1/nodes/$1/proxy/metrics/resource"
+        }
+      ],
+      "metric_relabel_configs": [
+        {
+          "source_labels": ["__name__", "namespace"],
+          "separator": ";",
+          "regex": "node_memory_working_set_bytes;|container_memory_working_set_bytes;invenio",
+          "action": "keep"
+        }
+      ]
+    },
+    {
+      "job_name": "kube-state-metrics",
+      "static_configs": [
+        { "targets": ["kube-state-metrics.kube-system.svc:8080"] }
+      ],
+      "metric_relabel_configs": [
+        {
+          "source_labels": ["__name__", "condition", "status", "namespace", "phase"],
+          "separator": ";",
+          "regex": "kube_node_status_condition;Ready;true;;|kube_pod_status_phase;;;invenio;Pending",
+          "action": "keep"
+        }
+      ]
+    }
+  ]
+}
