@@ -306,14 +306,16 @@ AWS_PROFILE=<your-profile> aws backup list-backup-jobs --region us-east-2 \
 Notes from the first run (1 December 2026, 1.34 → 1.35):
 
 - The cluster state (6.6 MB), EFS and RabbitMQ volume finished in about a
-  minute. The three 20 GB OpenSearch volume snapshots were slow: ~20% after
-  40 minutes, as these were their first snapshots. Later snapshots are
-  incremental and should be faster. Don't start the upgrade until they finish.
+  minute. The three 20 GB OpenSearch volume snapshots took 26 minutes, as these
+  were their first snapshots. Later snapshots are incremental and should be
+  faster. Don't start the upgrade until they finish.
 - The child job for the `chicago-invenio-import-data` bucket (the
   `import-data-s3` PV) **fails**: the backup role has no S3 permissions and
-  the bucket isn't versioned, which AWS Backup requires. That's fine. The
-  bucket is ~412 GB and would cost ~$20/month to back up, and it's a
-  decommissioning candidate. Don't try to fix this unless the bucket is kept.
+  the bucket isn't versioned, which AWS Backup requires. That's expected. The
+  bucket is deliberately not backed up (see
+  [aws-backups.md](../setup/aws-backups.md#what-needs-backing-up)), so leave it
+  failing. The rest of the backup is still usable, though AWS Backup may mark
+  the cluster backup as partial.
 - The OpenSearch volume snapshots are **not** a reliable way to restore
   OpenSearch (see
   [aws-backups.md](../setup/aws-backups.md#why-opensearch-uses-snapshots-rather-than-volume-backups)).

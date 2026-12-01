@@ -893,6 +893,10 @@ back to 25 August 2026.
 
 ## Import bucket
 
+**Decision (1 December 2026): keep the bucket.** It isn't backed up (see
+[aws-backups.md](aws-backups.md#what-needs-backing-up)). The notes below
+remain in case that changes.
+
 The `chicago-invenio-import-data` S3 bucket held the data for the go-live
 import, which is complete. It costs ~$9/month. Before deleting it, confirm that
 nothing in it is the only copy (the records' files are on EFS and in the EFS
@@ -994,6 +998,7 @@ Follow-ups:
 - ~~28–29 Nov 2026: confirm `CW:ObservationUsage` has dropped.~~ Confirmed 30 Nov: CloudWatch $4.50/day → $0.25/day from 28 Nov (~$135 → ~$8/month).
 - CloudFront requests are running at ~11.8M/month against Pro's 10M allowance (23–29 Nov). WAF-blocked requests don't count, so the Block decision after the ~4 Dec log review also keeps us inside it.
 - Pending: WAF rules to Block (after reviewing a week of logs, from about 4 December 2026);
-  decision on the [import bucket](#import-bucket) (and the stray `default/import-data-s3` PVC).
+  the stray `default/import-data-s3` PVC.
+- ~~Decision on the [import bucket](#import-bucket).~~ 1 Dec 2026: kept.
 - About a month after the WAF starts blocking, re-run the
   [traffic analysis](../../scripts/traffic-analysis/README.md) and compare.

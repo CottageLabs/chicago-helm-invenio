@@ -23,7 +23,7 @@ Not backed up, by design:
 | ElastiCache Redis | Cache and rate-limit state only |
 | RabbitMQ (in-cluster, including its `persistence-invenio-mq-server-0` PVC) | Transient task queue |
 | OpenSearch search indices (records, communities, vocabularies, requests, etc.) | Included in the snapshots anyway, but they can always be rebuilt from the database with `invenio rdm rebuild-all-indices` |
-| `chicago-invenio-import-data` S3 bucket | One-off migration staging bucket, job complete — candidate for decommissioning |
+| `chicago-invenio-import-data` S3 bucket | Staging bucket for imports, mounted in the cluster as PV `import-data-s3`. Kept (decided December 2026), but backing it up isn't needed. It's ~412 GB, which would cost ~$20/month in AWS Backup, and AWS Backup would require versioning to be turned on for it |
 
 ### Kubernetes objects and Secrets
 
