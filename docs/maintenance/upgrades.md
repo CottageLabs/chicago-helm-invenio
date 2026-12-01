@@ -265,6 +265,61 @@ Repeat the steps in this section for each version step.
 > **Before you start:** check the [EKS Kubernetes versions page](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html)
 > for any breaking changes or deprecations in the target version.
 
+### 0. Check readiness and take a cluster backup
+
+EKS runs upgrade checks itself. All should be `PASSING`:
+
+```bash
+AWS_PROFILE=<your-profile> aws eks list-insights --cluster-name chicago-invenio \
+  --region us-east-2 --output json \
+  | jq -r '.insights[] | [.kubernetesVersion, .insightStatus.status, .name] | @tsv'
+```
+
+They cover deprecated APIs, add-on compatibility, version skew and cluster
+health. They don't cover what we installed with Helm (AWS Load Balancer
+Controller, cert-manager, external-dns) or the RabbitMQ operators; check
+those projects' supported Kubernetes versions.
+
+Then take an on-demand AWS Backup of the cluster (about $2.50 for 14 days, as
+of December 2026). It saves every Kubernetes object in every namespace,
+including the Secrets that exist only in the cluster (see
+[aws-backups.md](../setup/aws-backups.md#kubernetes-objects-and-secrets)), plus
+snapshots of the PVCs. If an upgrade goes badly, the objects can be restored
+in one step, per namespace or whole, to this cluster or a new one.
+
+```bash
+AWS_ACCOUNT=$(AWS_PROFILE=<your-profile> aws sts get-caller-identity --query Account --output text)
+
+AWS_PROFILE=<your-profile> aws backup start-backup-job \
+  --region us-east-2 \
+  --backup-vault-name chicago-invenio-backup-vault \
+  --resource-arn arn:aws:eks:us-east-2:${AWS_ACCOUNT}:cluster/chicago-invenio \
+  --iam-role-arn arn:aws:iam::${AWS_ACCOUNT}:role/AWSBackupDefaultServiceRole \
+  --lifecycle DeleteAfterDays=14
+
+# Wait until the EKS job and its child EBS/EFS jobs are COMPLETED
+AWS_PROFILE=<your-profile> aws backup list-backup-jobs --region us-east-2 \
+  --by-created-after $(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ) --output json \
+  | jq -r '.BackupJobs[] | [.ResourceType, .State, .PercentDone] | @tsv'
+```
+
+Notes from the first run (1 December 2026, 1.34 → 1.35):
+
+- The cluster state (6.6 MB), EFS and RabbitMQ volume finished in about a
+  minute. The three 20 GB OpenSearch volume snapshots were slow: ~20% after
+  40 minutes, as these were their first snapshots. Later snapshots are
+  incremental and should be faster. Don't start the upgrade until they finish.
+- The child job for the `chicago-invenio-import-data` bucket (the
+  `import-data-s3` PV) **fails**: the backup role has no S3 permissions and
+  the bucket isn't versioned, which AWS Backup requires. That's fine. The
+  bucket is ~412 GB and would cost ~$20/month to back up, and it's a
+  decommissioning candidate. Don't try to fix this unless the bucket is kept.
+- The OpenSearch volume snapshots are **not** a reliable way to restore
+  OpenSearch (see
+  [aws-backups.md](../setup/aws-backups.md#why-opensearch-uses-snapshots-rather-than-volume-backups)).
+  Restore statistics from the OpenSearch snapshots in S3.
+- RDS is outside the cluster and isn't included. The upgrade doesn't touch it.
+
 ### 1. Update `cluster.yaml`
 
 Bump the `metadata.version` field in `cluster.yaml` to the target version,
@@ -295,17 +350,68 @@ remain available throughout.
 
 ### 4. Upgrade EKS addons
 
-Upgrade each addon after the node group is ready:
+Upgrade each add-on after the node group is ready. First compare what's
+installed with the default version for the new Kubernetes version:
 
 ```bash
-for ADDON in aws-ebs-csi-driver coredns kube-proxy vpc-cni; do
-  AWS_PROFILE=<your-profile> aws eks update-addon \
-    --cluster-name chicago-invenio \
-    --addon-name ${ADDON} \
-    --region us-east-2 \
-    --resolve-conflicts OVERWRITE
+export AWS_PROFILE=<your-profile> AWS_DEFAULT_REGION=us-east-2
+TARGET=<target-version>
+for ADDON in $(aws eks list-addons --cluster-name chicago-invenio --output json | jq -r '.addons[]'); do
+  CUR=$(aws eks describe-addon --cluster-name chicago-invenio --addon-name ${ADDON} \
+    --output json | jq -r '.addon.addonVersion')
+  DEF=$(aws eks describe-addon-versions --addon-name ${ADDON} --kubernetes-version ${TARGET} \
+    --output json | jq -r '[.addons[0].addonVersions[] | select(.compatibilities[]?.defaultVersion)][0].addonVersion')
+  echo "${ADDON} ${CUR} -> ${DEF}"
 done
 ```
+
+There are nine add-ons (as of December 2026): `amazon-cloudwatch-observability`,
+`aws-ebs-csi-driver`, `aws-efs-csi-driver`, `aws-mountpoint-s3-csi-driver`,
+`coredns`, `eks-pod-identity-agent`, `kube-proxy`, `metrics-server` and
+`vpc-cni`. **`kube-proxy` must** move to the new minor version. The others
+only need to support it, which the `EKS add-on version compatibility` insight
+in step 0 checks, but it's a good time to bring them up to date.
+
+Two add-ons carry our own settings, which must survive the update:
+
+| Add-on | Setting | Where it's documented |
+|---|---|---|
+| `aws-ebs-csi-driver` | `{"controller":{"extraVolumeTags":{"project":"chicago-invenio"}}}` | `cluster.yaml`, [aws-cost-reductions.md](../setup/aws-cost-reductions.md#costs-the-tag-filter-misses) |
+| `amazon-cloudwatch-observability` | Container Insights and Application Signals off, agent `replicas: 0` | [aws-monitoring-and-alerting.md](../setup/aws-monitoring-and-alerting.md) |
+
+Update the add-ons one at a time, passing each one's current settings back
+explicitly so a new version can't drop them:
+
+```bash
+ADDON=<addon-name>
+VERSION=<version from the list above>
+CONFIG=$(aws eks describe-addon --cluster-name chicago-invenio --addon-name ${ADDON} \
+  --output json | jq -r '.addon.configurationValues // empty')
+
+aws eks update-addon \
+  --cluster-name chicago-invenio \
+  --addon-name ${ADDON} \
+  --addon-version ${VERSION} \
+  ${CONFIG:+--configuration-values "${CONFIG}"} \
+  --resolve-conflicts OVERWRITE
+
+aws eks describe-addon --cluster-name chicago-invenio --addon-name ${ADDON} \
+  --output json | jq '.addon | {status, addonVersion, configurationValues}'
+```
+
+Wait for `ACTIVE`, and check that `configurationValues` is unchanged, before
+moving to the next. `OVERWRITE` replaces fields changed by hand in the
+cluster (e.g. with `kubectl edit`) with the add-on's own values. Our settings
+are in `configurationValues`, so they're kept.
+
+**`amazon-cloudwatch-observability`: update it separately, not during a
+cluster upgrade.** It jumps major versions (v6.5.0 → v8.0.1 available in
+December 2026). Our configuration disables most of it, and with an
+incomplete configuration the agent crash-loops (see
+[aws-monitoring-and-alerting.md](../setup/aws-monitoring-and-alerting.md)).
+Check the new version's configuration schema first
+(`aws eks describe-addon-configuration --addon-name amazon-cloudwatch-observability --addon-version <v>`).
+After updating it, watch the `amazon-cloudwatch` namespace for restarting pods.
 
 ### 5. Verify
 
