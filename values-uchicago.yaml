@@ -92,6 +92,14 @@ invenio:
   ## container, and three web pods on one 16 GB node ran it out of memory (node
   ## NotReady). Steady state is ~1-1.2 GB per worker (pods at 4.1-4.9 GiB), so
   ## 1280/1536 recycles only workers that grow well past that.
+  ## Observed 2 Dec 2026 (first 11 h): pods steady at 2.7-4.2 GiB, but every
+  ## recycle was the hard (evil) kind, 12-23 per pod, none graceful. Single
+  ## requests take a worker straight past 1536 MB (one reached 1.88 GB), so the
+  ## graceful threshold never gets a chance to act. An evil reload probably drops
+  ## that request. TODO: find the requests (the uwsgi log line just before each
+  ## "EVIL RELOAD ON WORKER") and either fix them or widen the gap between the
+  ## two thresholds. To count:
+  ##   kubectl -n invenio logs <web-pod> -c web --since=12h | grep -c 'RELOAD ON WORKER'
   uwsgiExtraConfig:
     reload-on-rss: 1280
     evil-reload-on-rss: 1536

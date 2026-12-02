@@ -336,7 +336,8 @@ AWS_PROFILE=<your-profile> eksctl upgrade cluster \
   --approve
 ```
 
-This takes ~10 minutes. The control plane is upgraded first; node groups follow.
+This took 6 minutes for 1.34 → 1.35 and had no effect on the site. Nodes
+can run one minor version behind the control plane until step 3.
 
 ### 3. Upgrade the managed node group
 
@@ -347,8 +348,39 @@ AWS_PROFILE=<your-profile> eksctl upgrade nodegroup \
   --kubernetes-version <target-version>
 ```
 
-Nodes are replaced one at a time with a rolling update, so Invenio should
-remain available throughout.
+EKS starts new nodes first (one per zone), then drains and removes the old
+ones one at a time. It took 21 minutes for 3 nodes in December 2026. Do it at
+a quiet time for UChicago users, e.g. 09:00–12:00 UTC (3–6am in Chicago).
+Total traffic is flat around the clock because most of it is bots, so pick
+the time by human users, not load.
+
+What to expect:
+
+| Component | During the drain |
+|---|---|
+| Web (6 pods, no PodDisruptionBudget) | A drained node's web pods go at once. Expect 4+ healthy targets, and a few ALB 5xx (29 out of ~4,000 requests, 0.7%, in December 2026) |
+| OpenSearch (3 pods, PDB allows 1 down) | Yellow, with up to ~300 unassigned replica shards, while each pod moves; green again within a few minutes |
+| RabbitMQ (1 pod) | Down for a minute or two while it moves. Background tasks queued in that window may fail |
+| Workers, scheduler | Restart elsewhere |
+
+The us-east-2a node holds two OpenSearch pods and RabbitMQ, whose EBS
+volumes can only attach in 2a. The PDB lets one OpenSearch pod go at a time,
+so the second waits for the first to be back and the cluster to be green. If
+that took longer than the 15-minute drain timeout, the node-group upgrade would
+stop with an error (re-run it). In December 2026 it didn't come close.
+
+To watch while it runs:
+
+```bash
+kubectl get nodes -w
+kubectl -n invenio get pods -o wide -w
+kubectl -n invenio exec invenio-opensearch-master-1 -c opensearch -- \
+  curl -s localhost:9200/_cluster/health | jq -c '{status, number_of_nodes, unassigned_shards}'
+```
+
+`kubectl exec` into an OpenSearch pod hangs while that pod is being moved,
+so a loop that runs it can stall for several minutes. For a gap-free view of the
+site afterwards, use the ALB metrics in step 5.
 
 ### 4. Upgrade EKS addons
 
@@ -373,6 +405,19 @@ There are nine add-ons (as of December 2026): `amazon-cloudwatch-observability`,
 `vpc-cni`. **`kube-proxy` must** move to the new minor version. The others
 only need to support it, which the `EKS add-on version compatibility` insight
 in step 0 checks, but it's a good time to bring them up to date.
+
+**Don't take a major version jump as part of a cluster upgrade.** Re-run the
+list on the day: defaults change. On 1 December 2026 the 1.35 default for
+`aws-efs-csi-driver` was v3.6.0; on 2 December it was v4.0.0. The EFS driver
+mounts the uploaded files (`shared-volume`), so its major updates need their
+release notes read first and their own maintenance slot. The same applies to
+`amazon-cloudwatch-observability` (below).
+
+Update `kube-proxy` first, then the rest. Check the site after each one:
+`curl -s -o /dev/null -w "%{http_code}\n" https://knowledge.uchicago.edu/`.
+Updating `vpc-cni`, `kube-proxy` and the CSI drivers restarts their
+DaemonSet pods one node at a time; in December 2026 none of them affected the
+site.
 
 Two add-ons carry our own settings, which must survive the update:
 
@@ -420,4 +465,39 @@ After updating it, watch the `amazon-cloudwatch` namespace for restarting pods.
 ```bash
 kubectl get nodes -o wide          # all nodes should show the new version
 kubectl get pods -A | grep -v Running  # no pods should be stuck
+kubectl -n invenio exec invenio-opensearch-master-1 -c opensearch -- \
+  curl -s localhost:9200/_cluster/health | jq -c '{status, number_of_nodes}'   # green, 3
+
+export AWS_PROFILE=<your-profile> AWS_DEFAULT_REGION=us-east-2
+for A in $(aws eks list-addons --cluster-name chicago-invenio --output json | jq -r '.addons[]'); do
+  aws eks describe-addon --cluster-name chicago-invenio --addon-name $A --output json \
+    | jq -r '.addon | [.addonName, .addonVersion, .status, (.health.issues | length)] | @tsv'
+done
+aws eks list-insights --cluster-name chicago-invenio --output json \
+  | jq -r '.insights[] | select(.insightStatus.status != "PASSING") | [.kubernetesVersion, .insightStatus.status, .name] | @tsv'
 ```
+
+How the site fared during the upgrade (2-minute buckets; set the times):
+
+```bash
+LB=app/k8s-invenio-invenio-045be042be/81d27c95610e7615
+TG=$(aws elbv2 describe-target-groups --output json \
+  | jq -r '.TargetGroups[] | select(.TargetGroupName | test("inveniow")) | .TargetGroupArn' | sed 's#.*:##')
+q() { aws cloudwatch get-metric-statistics --namespace AWS/ApplicationELB --metric-name $1 \
+  --dimensions Name=LoadBalancer,Value=$LB $3 --start-time <start> --end-time <end> \
+  --period 120 --statistics $2 --output json \
+  | jq -r --arg s $2 '[.Datapoints | sort_by(.Timestamp)[] | "\(.Timestamp | todate | .[11:16])=\(.[$s] | floor)"] | join(" ")'; }
+echo "healthy: $(q HealthyHostCount Minimum Name=TargetGroup,Value=$TG)"
+echo "elb5xx:  $(q HTTPCode_ELB_5XX_Count Sum)"
+echo "requests: $(q RequestCount Sum)"
+```
+
+(With AWS CLI v1, `--output json` timestamps are numbers, hence `todate`.)
+
+Finally, commit `cluster.yaml` and add a row to the upgrade record below.
+
+### Upgrade record
+
+| Date | Versions | Notes |
+|---|---|---|
+| 2 Dec 2026, 10:03–10:36 UTC | 1.34 → 1.35 (control plane `eks.29`, v1.35.9; nodes `1.35.9-20261119`) | Cluster backup taken the day before (step 0), kept to 15 Dec. Control plane 6 min; node group 21 min (10:09–10:30). Healthy web targets never below 4; 29 ELB/target 5xx out of ~4,000 requests; OpenSearch yellow (≤ 299 unassigned shards) for a few minutes per move; no alarms fired. Add-ons updated: `kube-proxy` v1.35.3-eksbuild.69, `coredns` v1.13.2-eksbuild.75, `metrics-server` v0.9.1-eksbuild.2, `eks-pod-identity-agent` v1.4.1-eksbuild.3, `aws-mountpoint-s3-csi-driver` v2.9.2-eksbuild.1, `vpc-cni` v1.22.4-eksbuild.14, `aws-ebs-csi-driver` v1.69.0-eksbuild.1 (tag setting kept). **Held:** `amazon-cloudwatch-observability` v6.5.0 (v8 available) and `aws-efs-csi-driver` v3.0.0 (v4.0.0 became the default that morning). Afterwards, the `Deprecated APIs removed in Kubernetes v1.37` insight turned WARNING: one call to `storage.k8s.io/v1beta1/volumeattributesclasses` by "Kubernetes Java Client" at 15:22 UTC on 1 Dec, i.e. the AWS Backup cluster backup in step 0, not anything we deploy. Recheck before a 1.37 upgrade. |
