@@ -474,7 +474,7 @@ That's optional: no request with that host reaches the app any more.
 #### The rules
 
 [waf/web-acl-rules.json](waf/web-acl-rules.json): 134 WCU plus the rate rule, added to
-the plan's 925. The web ACL limit is 1,500. The rules were chosen from the November 2026 traffic
+the plan's 925 (1,075 in total after the 8 Dec 2026 additions). The web ACL limit is 1,500. The rules were chosen from the November 2026 traffic
 analysis ([investigation/bot-traffic-2026-11.md](../investigation/bot-traffic-2026-11.md)):
 
 | Rule | Matches | Evidence |
@@ -483,6 +483,13 @@ analysis ([investigation/bot-traffic-2026-11.md](../investigation/bot-traffic-20
 | `impossible-search-params` | Query parameter `p`/`page` longer than 4 characters, or `s`/`size` longer than 3 (length checks, because Pro has no regex rules) | Bots request `p=471074907`, `s=474394112`. Real paging is below `p=1000` (OpenSearch's 10,000-result window). |
 | *(plan's own)* | `AWSManagedRulesAmazonIpReputationList`, `CommonRuleSet`, `KnownBadInputsRuleSet` | Added by the Pro subscription. The Common rule set must not block as a whole (uploads). |
 | `aws-anonymous-and-hosting-ips` | `AWSManagedRulesAnonymousIpList`: VPNs, Tor, and hosting providers | ~22% of data goes to unidentified cloud/datacenter IPs |
+| `harvester-ja4-chrome120-aria2` | TLS fingerprint (JA4) `t12d650700_0dd215169a35_4446390ac224` | Added 8 Dec 2026. A bulk PDF harvest, 00:00–01:30 UTC that day: ~85,000 range requests over ~10,000 files from ~30,000 residential IPs (no IP made more than 140, so the per-IP rate limit can't see it), p95 latency ~17 s. User-agent claims Chrome 120, but the handshake is TLS 1.2 with no ALPN. Of 90,262 requests with this JA4 from 27 Nov to 8 Dec, all but 75 came from this client. |
+| `want-digest-file-downloads` | A `Want-Digest` header on a path containing `/files/` | Added 8 Dec 2026. Download tools such as aria2 send it; browsers don't. It matches the harvest above and a second one (JA4 `t13d291300_723694b0fccc_*`, posing as Chrome 135 on a Mac, ~5,000 requests), so it still works if the fingerprint changes. |
+
+Copying open-access content in bulk is allowed. These two rules are there because of
+*how* it was done: thousands of proxy IPs, a fake browser identity, and enough concurrency
+to slow the site for everyone else. Throttling (a rate limit keyed on the fingerprint)
+may be a better fit than blocking. Pointing harvesters at OAI-PMH (`/oai2d`) is the polite route.
 
 Before switching `aws-anonymous-and-hosting-ips` to Block, decide about crawlers
 that run on clouds: PerplexityBot uses AWS addresses and GPTBot uses Azure, so

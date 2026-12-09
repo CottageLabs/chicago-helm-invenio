@@ -130,5 +130,84 @@
       "CloudWatchMetricsEnabled": true,
       "MetricName": "aws-anonymous-and-hosting-ips"
     }
+  },
+  {
+    "Name": "harvester-ja4-chrome120-aria2",
+    "Priority": 13,
+    "Action": {
+      "Count": {}
+    },
+    "Statement": {
+      "ByteMatchStatement": {
+        "FieldToMatch": {
+          "JA4Fingerprint": {
+            "FallbackBehavior": "NO_MATCH"
+          }
+        },
+        "PositionalConstraint": "EXACTLY",
+        "SearchString": "t12d650700_0dd215169a35_4446390ac224",
+        "TextTransformations": [
+          {
+            "Priority": 0,
+            "Type": "NONE"
+          }
+        ]
+      }
+    },
+    "VisibilityConfig": {
+      "SampledRequestsEnabled": true,
+      "CloudWatchMetricsEnabled": true,
+      "MetricName": "harvester-ja4-chrome120-aria2"
+    }
+  },
+  {
+    "Name": "want-digest-file-downloads",
+    "Priority": 14,
+    "Action": {
+      "Count": {}
+    },
+    "Statement": {
+      "AndStatement": {
+        "Statements": [
+          {
+            "SizeConstraintStatement": {
+              "FieldToMatch": {
+                "SingleHeader": {
+                  "Name": "want-digest"
+                }
+              },
+              "ComparisonOperator": "GT",
+              "Size": 0,
+              "TextTransformations": [
+                {
+                  "Priority": 0,
+                  "Type": "NONE"
+                }
+              ]
+            }
+          },
+          {
+            "ByteMatchStatement": {
+              "FieldToMatch": {
+                "UriPath": {}
+              },
+              "PositionalConstraint": "CONTAINS",
+              "SearchString": "/files/",
+              "TextTransformations": [
+                {
+                  "Priority": 0,
+                  "Type": "NONE"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "VisibilityConfig": {
+      "SampledRequestsEnabled": true,
+      "CloudWatchMetricsEnabled": true,
+      "MetricName": "want-digest-file-downloads"
+    }
   }
 ]
