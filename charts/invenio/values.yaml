@@ -279,6 +279,14 @@ nginx:
   ##
   files:
     client_max_body_size: 50G
+  ## @param nginx.xAccel.enabled Let nginx send file downloads from the shared volume when the app answers with an `X-Accel-Redirect` header, so a uWSGI worker isn't busy for the whole transfer. Needs `persistence.enabled` and an app whose storage class sends `X-Accel-Redirect` to `internalPath` (InvenioRDM doesn't yet; see invenio-files-rest#274).
+  ## @param nginx.xAccel.internalPath URL prefix of the `internal` nginx location; must start and end with `/`.
+  ## @param nginx.xAccel.dataPath Where the files are stored, i.e. the app's default file location (the `data` subPath of the shared volume).
+  ##
+  xAccel:
+    enabled: false
+    internalPath: /_xaccel/files/
+    dataPath: /opt/invenio/var/instance/data
   ## @extra nginx.readinessProbe `readinessProbe` for the nginx container
   ## ref: https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/
   ##

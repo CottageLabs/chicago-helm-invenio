@@ -230,6 +230,37 @@ data:
           add_header X-Content-Type-Options nosniff;
         }
 
+        {{- if .Values.nginx.xAccel.enabled }}
+        {{- $p := .Values.nginx.xAccel.internalPath }}
+        {{- if not (and (hasPrefix "/" $p) (hasSuffix "/" $p)) }}
+        {{- fail "nginx.xAccel.internalPath must start and end with /" }}
+        {{- end }}
+
+        # File downloads handed over by the app with X-Accel-Redirect. Only
+        # reachable through that header (internal), after the app has checked
+        # permissions. nginx handles Range and conditional requests itself.
+        location {{ $p }} {
+          internal;
+          alias {{ trimSuffix "/" .Values.nginx.xAccel.dataPath }}/;
+          gzip off;
+          # On an X-Accel redirect nginx keeps only Content-Type,
+          # Content-Disposition, Cache-Control, Expires, Accept-Ranges and
+          # Set-Cookie from the app's response. Restore the app's security
+          # headers; add_header skips any whose value is empty (e.g. for
+          # trusted files).
+          add_header Content-Security-Policy $upstream_http_content_security_policy always;
+          add_header X-Content-Type-Options $upstream_http_x_content_type_options always;
+          add_header X-Download-Options $upstream_http_x_download_options always;
+          add_header X-Permitted-Cross-Domain-Policies $upstream_http_x_permitted_cross_domain_policies always;
+          add_header X-Frame-Options $upstream_http_x_frame_options always;
+          add_header X-XSS-Protection $upstream_http_x_xss_protection always;
+          add_header Content-MD5 $upstream_http_content_md5 always;
+          # add_header in a location stops the server-level ones being inherited
+          add_header Strict-Transport-Security "max-age=15768000" always;
+          add_header X-Request-ID $request_id always;
+        }
+        {{- end }}
+
 {{ .Values.nginx.extra_server_config | indent 8 }}
 {{ tpl .Values.nginx.extraServerConfig $ | indent 8 }}
 

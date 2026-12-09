@@ -165,6 +165,15 @@ spec:
         - name: nginx-invenio-assets
           mountPath: "{{ .Values.nginx.assets.location }}"
           readOnly: true
+        {{- if .Values.nginx.xAccel.enabled }}
+        {{- if not .Values.persistence.enabled }}
+        {{- fail "nginx.xAccel.enabled requires persistence.enabled" }}
+        {{- end }}
+        - name: shared-volume
+          mountPath: {{ .Values.nginx.xAccel.dataPath | quote }}
+          subPath: data
+          readOnly: true
+        {{- end }}
         {{- with .Values.nginx.extraVolumeMounts }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
