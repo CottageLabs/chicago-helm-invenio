@@ -69,6 +69,7 @@ invenio:
     # within the span quota. This is our APM instead of CloudWatch Application
     # Signals; see docs/setup/aws-monitoring-and-alerting.md for why.
     INVENIO_LOGGING_SENTRY_INIT_KWARGS: '{"traces_sample_rate": 0.1}'
+    GOOGLE_TAG_MANAGER_ID: 'GTM-MLGTQVZ3'
   extraEnvFrom:
     - secretRef:
         name: invenio-mail-secret
